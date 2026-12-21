@@ -31,10 +31,10 @@ export default function CheckoutPanel({
     const [pending, startTransition] = useTransition();
     const [error, setError] = useState<string | null>(null);
 
-    // A token left over from a guest checkout under another address does not
-    // count once someone is signed in: they verify as themselves.
-    const verified =
-        buyer !== null && (signedInEmail === null || buyer.email === signedInEmail.toLowerCase());
+    // The backend only answers for a token that fits who is signed in - the linked
+    // account, or nobody for a guest - so a token left in the browser by someone
+    // else comes back null and they verify as themselves.
+    const verified = buyer !== null;
 
     const proceed = () =>
         startTransition(async () => {

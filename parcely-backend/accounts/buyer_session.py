@@ -37,8 +37,17 @@ def issue_buyer_token(customer, scope=CHECKOUT_SCOPE) -> str:
     )
 
 
-def read_buyer_customer(token, storefront, scope=CHECKOUT_SCOPE) -> Customer | None:
-    """The Customer this token names at this storefront, or None."""
+def read_buyer_customer(token, storefront, user, scope=CHECKOUT_SCOPE) -> Customer | None:
+    """The Customer this token names at this storefront, or None.
+
+    `user` is whoever is signed in on this request, or None. The token outlives a Clerk
+    sign-out - it is a cookie nothing clears - so it only counts while the caller is in
+    the same position as the Customer: signed in as the account it is linked to, or
+    signed out for a guest one. Otherwise a shared browser hands the next person, signed
+    out or signed in as someone else, the last person's checkout and purchase history.
+    Read off the row rather than stored in the token, so a guest who has since signed up
+    has to sign in too.
+    """
     if not token:
         return None
 
@@ -54,16 +63,29 @@ def read_buyer_customer(token, storefront, scope=CHECKOUT_SCOPE) -> Customer | N
     # Matched against the row rather than the payload's own seller_id: the
     # signature proves we minted the token, not that it was minted for this
     # seller, and one seller's token must not transact on another's storefront.
+    #
+    # user_id=None matches only guest rows, so one filter covers both directions.
     return Customer.objects.filter(
-        id=payload["customer_id"], seller_id=storefront.owner_id
+        id=payload["customer_id"],
+        seller_id=storefront.owner_id,
+        user_id=user.id if user is not None else None,
     ).first()
 
 
+def _signed_in(request):
+    return request.user if request.user.is_authenticated else None
+
+
 def buyer_from_request(request, storefront) -> Customer | None:
-    return read_buyer_customer(request.headers.get(BUYER_SESSION_HEADER), storefront)
+    return read_buyer_customer(
+        request.headers.get(BUYER_SESSION_HEADER), storefront, _signed_in(request)
+    )
 
 
 def purchases_buyer_from_request(request, storefront) -> Customer | None:
     return read_buyer_customer(
-        request.headers.get(PURCHASES_SESSION_HEADER), storefront, PURCHASES_SCOPE
+        request.headers.get(PURCHASES_SESSION_HEADER),
+        storefront,
+        _signed_in(request),
+        PURCHASES_SCOPE,
     )

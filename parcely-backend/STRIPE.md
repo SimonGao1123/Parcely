@@ -4,29 +4,26 @@ What exists today and why it is shaped this way. Design that has not been built 
 out of scope here — where a decision is settled but unwritten, it is marked.
 
 ```
-BUILT                                      NOT BUILT
-─────────────────────────────────          ──────────────────────────────
-Connect onboarding (Accounts v2)           Read endpoints (no serializers.py)
-Platform webhook  (v2 thin events)         Success-page session lookup
-Connect webhook   (v1, fulfilling)         Subscription cancellation
-Catalog sync      (Plan → prod_ + price_)  Frontend checkout (no is_subscription
-Email OTP + buyer session token              branch — add-to-cart 400s on plans)
-Checkout endpoints (cart + subscription)   Customer Portal / manage purchases
-Fulfilment handlers (9 events)             Real email backend (console only)
-Capacity reservation (SubscriptionCheckout) Platform revenue (no application fee)
-Payment / Subscription / Order models      Tax, refunds, disputes
+BUILT                                         NOT BUILT
+────────────────────────────────────          ──────────────────────────────
+Connect onboarding (Accounts v2)              Buyer self-service (cancel, swap card;
+Platform webhook  (v2 thin events)              no Customer Portal)
+Connect webhook   (v1, 9 fulfilment events)   Refunds, disputes
+Catalog sync      (Plan → prod_ + price_)     Real email provider (file backend only)
+Email OTP + scoped buyer tokens               Platform revenue (no application fee)
+Checkout: cart (payment) + subscribe          Tax
+Capacity reservation (SubscriptionCheckout)   Rate limiting (OTP or anything else)
+Success page (session status, polls)          Automated tests (none in the repo)
+Buyer purchases (all stores + per store)      Retry sweeper for failed events
+Seller dashboard (orders, subs, customers,
+  remove = block + cancel, unblock)
 ```
 
-Nothing below has been exercised against live Stripe test mode end to end. The
-handlers are verified by construction and against synthetic payloads; scenarios
-1–4 and 9–10 of the fulfilment plan remain unrun.
-
-Companion docs carry the implementation detail and the open-gap lists:
-
-- **`STRIPE_INIT_INTEGRATION.md`** — onboarding, the platform endpoint, v2 thin
-  event shapes, account statuses. Authoritative for anything account-lifecycle.
-- **`STRIPE_CATALOG_SYNC.md`** — `products/stripe_catalog.py`, the Connect
-  endpoint's origins, and the numbered list of known vulnerabilities still open.
+**This document is the design rationale. The endpoint reference — every route,
+its request, response and errors — is in [`docs/api/`](../docs/api/README.md),
+chiefly `billing.md`.** The implementation logs written while each piece was built
+(`STRIPE_INIT_INTEGRATION.md`, `STRIPE_CATALOG_SYNC.md`) have been folded in here
+and deleted; git history has them.
 
 ---
 
@@ -64,6 +61,64 @@ is rejected by the API outright.
 Selling is gated on `configuration.merchant.capabilities.card_payments.status ==
 "active"`, mirrored locally as `AppUser.card_payments_status`. `charges_enabled`
 and `payouts_enabled` are deprecated v1 fields and are not read.
+
+### Account statuses
+
+`CardPaymentsStatus` mirrors Stripe's values **verbatim** — they are assigned
+straight from the API response, so they must not diverge.
+
+| Value | Meaning |
+|---|---|
+| `NULL` | no connected account yet (ours, not Stripe's) |
+| `pending` | Stripe is processing |
+| `restricted` | requirements outstanding — the observed status right after creation |
+| `unsupported` | capability not available — *not necessarily terminal*, see below |
+| `active` | may sell |
+
+`AppUser.can_sell` is the single definition of the gate; checkout, storefront
+creation and the frontend all read it rather than comparing strings.
+
+Recoverability is not expressed by the status but by
+`status_details[].resolution`: `provide_info` and `contact_stripe` are fixable,
+`no_resolution` is terminal. We store no `status_details`, which is the root of
+gap 1 in §8.
+
+### Onboarding
+
+`POST /billing/onboarding/` takes no body — the seller is `request.user`, and
+accepting an account id would be an IDOR. It refreshes the status from Stripe,
+creates the connected account under a `select_for_update` if there is none (two
+concurrent clicks would otherwise orphan one), and mints an **account link**.
+
+Links are minted on demand and **never stored**: they are single-use and
+short-lived, validating a stored one costs the same API call as minting a fresh
+one, and Stripe's `refresh_url` contract expects exactly that. Minting is not a
+mutation of our state, so it happens outside the lock and a double click is
+idempotent.
+
+The browser returning to `return_url` and the `account_link.returned` webhook are
+**independent**. `/onboarding/stripe/return` therefore calls
+`POST /billing/onboarding/sync/` to pull the status from Stripe rather than
+assuming the webhook has landed.
+
+### Configuration
+
+All `os.environ[...]`, no defaults:
+
+```
+STRIPE_SECRET_KEY                sk_test_ only in .env
+STRIPE_PUBLISHABLE_KEY
+STRIPE_WEBHOOK_SECRET            platform endpoint (thin events)
+STRIPE_CONNECT_WEBHOOK_SECRET    connect endpoint; must match `stripe listen` when testing
+FRONTEND_URL                     base for return/refresh/success/cancel URLs
+```
+
+The platform event destination is **scope: Your account, payload: thin** — the
+counter-intuitive part, since `v2.core.account.*` events describe *connected*
+accounts. Stripe: "For events triggered by connected accounts, v2 Events use the
+Your account scope, while v1 Events use the Connected accounts scope." A signing
+secret in the wrong variable yields a 400 that reads exactly like a code bug —
+check that first.
 
 ---
 
@@ -252,7 +307,29 @@ inside the checkout transaction and before Stripe is called. See §3.4.
 
 **`product.display_image` is deliberately not pushed** as `images[0]`. Blob URLs
 are presigned S3 links that expire in 50 minutes, which would rot silently on old
-receipts. Full mapping tables live in `STRIPE_CATALOG_SYNC.md` §2.
+receipts.
+
+What is pushed, from `products/stripe_catalog.py`:
+
+```
+Stripe Product   name         "Product — Plan title" (or the product name alone)
+                 description  product.description
+                 active       product.is_active
+                 metadata     plan_id, product_id, storefront_id
+Stripe Price     unit_amount  plan.price_cents
+                 currency     storefront.currency
+                 recurring    {interval, interval_count}  subscriptions only
+                 metadata     plan_id  ← what lets an archived price still resolve
+```
+
+Every catalog write runs **inside the request's transaction**, and a Stripe
+failure raises through it (502, `StripeUnavailable`) so the local row rolls back.
+The choice is between an orphaned `prod_`/`price_` that nothing references
+(inert) and a committed plan with no `stripe_price_id` that looks sellable and
+fails at checkout — the orphan is preferred. A seller with no connected account
+gets 409 (`SellerNotOnboarded`) rather than a call that would create the object
+on the *platform* account. Product edits only fan out to Stripe when `name`,
+`description` or `is_active` changed.
 
 ### 2.1 Price immutability — why rows snapshot
 
@@ -310,7 +387,10 @@ means the cart path has no capacity check, no trial and no reservation, because
 
 Both share `_BuyerCheckoutAPIView`, which resolves the storefront, re-reads the
 `Customer` scoped to that storefront's owner (never trusting the token payload),
-and refuses a seller whose `can_sell` is false.
+and then refuses, in order: a blocked customer (`blocked_at`, set by the seller's
+Remove), the storefront's own owner (matched on the linked user *or* the email,
+since the link can outlive an email change), and a seller whose `can_sell` is
+false.
 
 ### 3.2 One session, one Payment
 
@@ -365,8 +445,9 @@ emits a combined invoice when item periods align and separate invoices when they
 diverge, so each divergent item reaches us as its own `invoice.paid` → its own
 `Payment` → its own `Order`.
 
-There is no `quantity` on `Subscription`: `CartItem.clean()` caps subscription
-plans at 1, so the column would be the constant 1 on every row.
+There is no `quantity` on `Subscription`: the subscribe endpoint sells exactly one
+plan at quantity 1 and subscriptions never enter the cart, so the column would be
+the constant 1 on every row.
 
 ### 3.4 Capacity — the reservation, and why a lock is not enough
 
@@ -451,8 +532,16 @@ clicks. Losing an OTP email is never a lockout — a new code can be requested.
 60-minute max age. **No `BuyerSession` table.**
 
 ```
-X-Buyer-Session: <signing.dumps({"customer_id", "seller_id"})>
+X-Buyer-Session:     <signing.dumps({"customer_id", "seller_id"})>   checkout scope
+X-Purchases-Session: <same payload, different salt>                  purchases scope
 ```
+
+One OTP, two scopes, chosen by `purpose` at verify time. The scopes differ by
+**salt**, not by a payload field, so a forgotten scope check fails the signature
+instead of letting a checkout token read history or a history token check out.
+The purchases token is read-only: it lists one guest's payments and subscriptions
+at one seller. A signed-in buyer needs neither for history — Clerk identifies
+them — but still needs the checkout token to pay.
 
 Cookies were rejected: DRF here has no `SessionAuthentication`, so its views are
 effectively csrf_exempt and a cookie credential would need CSRF plumbing,
@@ -470,13 +559,23 @@ seller, so `read_buyer_customer` matches `seller_id` against the `Customer` row
 rather than trusting the payload. One seller's token cannot transact on another's
 storefront.
 
-**The token must never be accepted by a "manage purchases" flow** — cancelling a
-subscription, swapping a card, reading invoices. Those are real privileges and
-need a revocable credential or a fresh OTP. This is the single line that makes the
-no-table choice safe.
+The token must also fit who is signed in. A Customer linked to an account is accepted
+only while signed in as that account. A guest Customer is accepted only while signed
+out. The frontend's cookie survives a Clerk sign-out, so without this the next person on
+a shared browser would inherit the last person's checkout and purchase history. The
+check reads `Customer.user` at request time rather than storing the signer in the token.
+That way a guest who signs up later (the Clerk webhook links their Customer) must sign in
+to use an old token.
 
-**`EMAIL_BACKEND` is unset.** OTPs are logged to the console. A provider has to be
-wired up before checkout can ship.
+**Neither token may be accepted by a "manage purchases" flow** — cancelling a
+subscription, swapping a card. Those are real privileges and need a revocable
+credential or a fresh OTP. This is the single line that makes the no-table choice
+safe. Reading history is the one exception, and it has its own scope for that
+reason.
+
+**There is no real email provider.** `core/settings.py` uses the file-based
+backend, so every OTP lands as a file under `parcely-backend/tmp/emails/`. A
+provider has to be wired up before checkout can ship.
 
 ---
 
@@ -761,26 +860,96 @@ separate mechanism from `responsibilities` and has not been wired up.
 
 ## 8. Known gaps in this layer
 
-Ordered by what blocks a working checkout. The catalog-specific list lives in
-`STRIPE_CATALOG_SYNC.md` §8.
+Verified against the code on 2026-12-20. Remove an item when it is fixed rather
+than striking it through — git keeps the history.
 
-1. **No read endpoints.** `billing/` has no `serializers.py` and no view reads
-   `Order`, `Payment` or `Subscription`. Nothing can show a buyer what they bought.
-2. **No success-page data source.** `success_url` is
-   `/{slug}/checkout/success?session_id=…`, but no endpoint resolves a `cs_`, and
-   the buyer typically lands there *before* the webhook fires — it needs a pending
-   state, not just a lookup.
-3. **Frontend has no `is_subscription` branch.** `addToCartButton.tsx:28`
-   unconditionally calls `createCartItem`, which now 400s on any recurring plan
-   since `CartItem.clean()` started rejecting them. This is a live bug, not a gap.
-4. **No cancellation.** Nothing calls `subscriptions.cancel`, and §4.1 forbids the
-   buyer token from authorising it — this needs a real credential first.
+**Before launch**
+
+1. **`unsupported` is overloaded and can lock a seller out.**
+   `account_lifecycle.handle_account_closed` writes `unsupported` to mean "closed",
+   while `refresh_card_payments_status` writes whatever Stripe reports — which can
+   be `unsupported` on an open, fixable account (§ Account statuses).
+   `start_onboarding` 409s on both, so a recoverable seller can never get a link to
+   fix it. Fix: an `AppUser.stripe_account_closed` boolean set from the real
+   `Account.closed` signal, gate the 409 on that, and let `card_payments_status`
+   stay a faithful mirror.
+2. **Editing `StoreFront.currency` does not reprice anything.** Currency is baked
+   into each Stripe Price and is immutable there, and the settings page exposes the
+   field. Every existing Price keeps the old currency while the cart labels totals
+   in the new one — the buyer is charged in a currency they were not shown. Either
+   forbid the edit once any plan has a `stripe_price_id`, or fan out a reprice.
+3. **No real email provider** (§4.1), and **no rate limiting** anywhere — `send-otp`
+   will email any address as often as it is called, and `verify-email` is guarded
+   only by the 3-attempt counter per code.
+4. **No buyer self-service.** The only cancellation path is the seller's Remove
+   (block + cancel immediately). A buyer cannot cancel, see invoices on Stripe, or
+   change a card. The natural fit is a Stripe Customer Portal session on the
+   connected account, authorised by a fresh OTP (§4.1), with a portal configuration
+   per connected account.
 5. **Refunds and disputes are unmodelled.** `Payment` has no status column by
-   design, so there is nowhere to record them.
+   design, so there is nowhere to record them, and `charge.refunded` /
+   `charge.dispute.created` are not subscribed.
+**Correctness, narrower**
+
 6. **A Stripe-side item removal silently ends a subscription locally.**
    `_sync_subscription` marks rows whose `si_` vanished as `canceled`. Correct for
    a plan swap, but indistinguishable from a seller removing an item in the
    dashboard, and nothing records which it was.
-7. **Ops:** the Connect endpoint is subscribed to 7 events and needs the 9 in §5.2;
-   the URL is still ngrok; and `sync_stripe_catalog` needs a run to backfill plans
-   whose `stripe_price_id` is null.
+7. **Adoption can drop a status write.** If the account webhook's adoption UPDATE
+   in `_adopt_by_metadata` waits on the lock `start_onboarding` holds, it then
+   matches zero rows (the id is already set), returns `None`, and the event is
+   recorded as processed with nothing written. Self-heals on the next event. Fix:
+   on a zero-row update, accept a user who already holds this account id.
+8. **Partial archive on a failed plan delete.** The row is deleted first and the
+   Stripe calls follow. If archiving the Price succeeds and archiving the Product
+   fails, the rollback restores a `Plan` that looks sellable but points at an
+   archived Price.
+9. **Concurrent price edits can leave an extra active Price.** `PlanUpdateAPIView`
+    does not lock the row; two simultaneous edits each create a Price and archive
+    what they read as the old one. Needs `select_for_update()`.
+10. **`products.create` has no idempotency key** (only `prices.create` does). A
+    commit failure after Stripe answered leaves an orphan `prod_` on retry —
+    harmless, identifiable by `metadata.plan_id`, but nothing sweeps them.
+11. **No retry sweeper.** Stripe's own retries now work (§5.1), but once they are
+    exhausted `StripeEvent.error` is written and never read;
+    `idx_stripe_event_unprocessed` exists for a sweeper that does not.
+12. **The last spot looks sold out to the buyer holding it.** `spots_left` counts
+    every unexpired reservation, while `capacity.claim()` excludes the caller's
+    own. A buyer who backs out of Stripe on a one-spot product sees "Sold out" and
+    no Continue for up to 30 minutes, so the "retry resumes the same session" path
+    only works while other spots remain. Fix: report `spots_left` excluding the
+    verified customer, or let `claim` decide instead of hiding Continue.
+13. **`_sync_subscription` is not atomic on subscription events.** The retire
+    UPDATE and the upserts can commit separately if it fails midway (the checkout
+    path wraps it; `customer.subscription.*` does not).
+14. **Invoice lines have no plan-by-metadata fallback.** A line with no local
+    subscription whose price was archived is dropped (`_plan_by_price` only).
+
+**Hygiene and UX**
+
+15. **`StripeEvent.payload` stores buyer PII** (email, address, card last4)
+    unencrypted, readable in Django admin, with no retention policy. Never
+    subscribe the Connect endpoint to `*`.
+16. **No "not sellable" signal.** A plan without a `stripe_price_id` looks
+    identical to a healthy one in the API; checkout answers 409. There is no
+    backfill command — the `sync_stripe_catalog` the old notes refer to was never
+    committed.
+17. **`billing_interval_count` has no upper bound locally.** Stripe caps intervals
+    at 3 years and the seller sees a generic 502 rather than a field error.
+18. **Long transactions.** Product update and delete hold a transaction across one
+    Stripe round trip per plan. Fine at current sizes; the line that justifies a
+    job queue when crossed.
+19. **Small things:** draft storefronts sync their catalog to Stripe; platform
+    events delivered to the Connect endpoint are recorded with a null account and
+    dispatched with `account_id = None` (lookups match nothing, but it is noise);
+    `Customer.default_pm_brand` / `default_pm_last4` are never written (the card
+    lives on `Payment`);
+    `accounts/middleware.py` can assign a `None` from `create_clerk_user()` to
+    `request.user`, and has a dead `/webhooks/clerk` clause.
+
+**Ops (check in the Stripe Dashboard, not visible from code)**
+
+- The Connect endpoint must be subscribed to exactly the nine events in §5.2.
+  `enabled_events` *replaces* on update, so pass the full list.
+- The platform endpoint: the five events in §5, thin payloads, scope Your account.
+- Both URLs must point at the deployed host, not a tunnel.

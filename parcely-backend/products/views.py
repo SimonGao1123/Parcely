@@ -2,11 +2,12 @@ from contextlib import contextmanager
 
 import stripe
 from django.db import transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, ProtectedError
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.exceptions import APIException
 
+from common.exceptions import HasPurchaseHistory
 from products import stripe_catalog
 from products.models import Product, Plan
 from products.serializers import ProductSummarySerializer, PlanSerializer
@@ -158,7 +159,14 @@ class ProductDeleteAPIView(generics.DestroyAPIView):
         # left to learn which Stripe objects belonged to this product.
         account_id = instance.storefront.owner.stripe_account_id
         stripe_ids = stripe_catalog.child_stripe_ids(instance)
-        instance.delete()
+        try:
+            instance.delete()
+        except ProtectedError:
+            # Raised before anything is deleted or archived, so Stripe is untouched.
+            raise HasPurchaseHistory(
+                "This product has been bought, so it can't be deleted. "
+                "Mark it inactive to stop selling it."
+            )
         if account_id:
             with stripe_guard():
                 for stripe_product_id, stripe_price_id in stripe_ids:
@@ -241,7 +249,13 @@ class PlanDeleteAPIView(generics.DestroyAPIView):
         account_id = instance.product.storefront.owner.stripe_account_id
         stripe_product_id = instance.stripe_product_id
         stripe_price_id = instance.stripe_price_id
-        instance.delete()
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise HasPurchaseHistory(
+                "This plan has been bought, so it can't be deleted. "
+                "Mark the product inactive to stop selling it."
+            )
         if account_id:
             with stripe_guard():
                 stripe_catalog.archive_plan_objects(

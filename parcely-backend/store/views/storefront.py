@@ -1,7 +1,8 @@
 from rest_framework import generics
 from rest_framework.permissions import AllowAny
-from django.db.models import Prefetch
+from django.db.models import Prefetch, ProtectedError
 
+from common.exceptions import HasPurchaseHistory
 from store.models import StoreFront, Page
 from store.serializers import StoreFrontSummarySerializer, StoreFrontSerializer
 from store.filters import StoreFrontFilter
@@ -110,3 +111,12 @@ class DeleteStoreFrontAPIView(generics.DestroyAPIView):
             .select_related(*SUMMARY_SELECT_RELATED)
             .filter(owner=self.request.user)
         )
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise HasPurchaseHistory(
+                "People have bought from this storefront, so it can't be deleted. "
+                "Unpublish it instead."
+            )

@@ -1,7 +1,11 @@
+import type { MediaBlob } from "@/types/blob";
 import type { BillingInterval } from "@/types/product";
 import type { Currency } from "@/types/storefront";
 
 export type StorefrontRef = { title: string; slug: string };
+
+// Mirrors PurchasedStorefrontSerializer - one choice in the Purchases store filter.
+export type PurchasedStorefront = StorefrontRef & { logo_image: MediaBlob | null };
 
 // Mirrors OrderLineSerializer - one billed line of a receipt.
 export type OrderLine = {

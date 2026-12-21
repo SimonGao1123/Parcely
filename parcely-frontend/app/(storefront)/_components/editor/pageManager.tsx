@@ -12,11 +12,15 @@ import type { Storefront } from "@/types/storefront";
 import { orderPages } from "../storefront/orderPages";
 import PageForm, { type PageFormValue } from "./pageForm";
 
-// /<storefrontSlug>/settings, /products and /cart are static routes, so they win
-// over the dynamic /<storefrontSlug>/<pageSlug>. A page slugged any of them
-// would still be created fine but its public URL would resolve to that route
-// instead.
-const RESERVED_SLUGS = new Set(["settings", "products", "cart"]);
+// Every fixed first segment under /<storefrontSlug>/ - the (editor) and (public)
+// route folders - wins over the dynamic /<storefrontSlug>/<pageSlug>. A page
+// slugged any of them would still be created fine but its public URL would
+// resolve to that route instead. Mirrors RESERVED_PAGE_SLUGS in
+// parcely-backend/store/constants.py; a new route folder goes in both.
+const RESERVED_SLUGS = new Set([
+    "settings", "products", "orders",
+    "cart", "checkout", "purchases", "subscribe",
+]);
 
 // Approximates django.utils.text.slugify well enough to catch the collision
 // above. It does not have to match exactly — the backend remains authoritative

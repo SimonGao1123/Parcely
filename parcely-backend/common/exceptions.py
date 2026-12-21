@@ -2,8 +2,19 @@ from django.core.exceptions import (
     NON_FIELD_ERRORS,
     ValidationError as DjangoValidationError,
 )
-from rest_framework import exceptions
+from rest_framework import exceptions, status
 from rest_framework.settings import api_settings
+
+
+class HasPurchaseHistory(exceptions.APIException):
+    """A delete refused because money rows still point at what is being deleted.
+
+    Orders and subscriptions are PROTECT on Plan and Product, so Django raises
+    ProtectedError before deleting anything. Each delete view catches it and raises
+    this with a message saying what the seller can do instead.
+    """
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This has been bought, so it can't be deleted."
 from rest_framework.views import exception_handler as drf_exception_handler
 
 

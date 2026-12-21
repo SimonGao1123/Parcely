@@ -31,7 +31,7 @@ from billing.serializers import (
     SellerPaymentSerializer,
     SellerSubscriptionSerializer,
 )
-from billing.views.purchases import payments_for, subscriptions_for
+from billing.views.purchases import payments_at, payments_for, subscriptions_for
 from billing.webhooks.payment_events import mark_subscription_ended
 from store.models import StoreFront
 
@@ -49,9 +49,8 @@ class StoreOrdersAPIView(generics.ListAPIView):
 
     def get_queryset(self):
         storefront = _owned_storefront(self.request, self.kwargs)
-        touching = Order.objects.filter(plan__product__storefront=storefront).values("payment")
-        return payments_for(Customer.objects.filter(seller=storefront.owner_id)).filter(
-            pk__in=touching
+        return payments_at(
+            payments_for(Customer.objects.filter(seller=storefront.owner_id)), storefront
         ).select_related("customer")
 
 

@@ -5,11 +5,20 @@ seller's dashboard. Nothing here writes: every row is the webhook's to create.
 from rest_framework import serializers
 
 from billing.models import Order, Payment, Subscription
+from s3.serializers import BlobSerializer
 
 
 class _StorefrontRefSerializer(serializers.Serializer):
     title = serializers.CharField()
     slug = serializers.CharField()
+
+
+class PurchasedStorefrontSerializer(serializers.Serializer):
+    """A storefront in the buyer's filter: enough to show its logo and link to its lists."""
+
+    title = serializers.CharField()
+    slug = serializers.CharField()
+    logo_image = BlobSerializer(allow_null=True)
 
 
 class _CustomerRefSerializer(serializers.Serializer):
