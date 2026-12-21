@@ -236,11 +236,26 @@ What it does: the last call before Stripe for a cart purchase.
 
 1. Runs the [buyer checks](#buyer-checks).
 2. Finds the cart (`find_cart`, which may claim or merge) and checks every line has a
-   Stripe price.
+   Stripe price. The cart row stays locked until the response, so a double click waits
+   and then resumes the session the first click made.
 3. Creates the Stripe Customer for this buyer if needed (`cus_` is created lazily, here).
-4. Creates a `mode: "payment"` Checkout Session on the seller's account. The idempotency
-   key is derived from the cart's contents, so a double click returns the same session.
-5. Stores the session id on the cart.
+4. If the cart already has a session (`Cart.stripe_checkout_session_id`), retrieves it
+   from Stripe (`billing/stripe_checkout.py` `cart_session`):
+
+   | Stored session | Result |
+   |---|---|
+   | open, same buyer (`cus_`) and same contents | **resumed**: its `url` is returned, nothing new is created |
+   | open, but another buyer ("Not you?") or the cart changed | **expired** at Stripe, then a new one is created. A cart never has two payable sessions. |
+   | expired, or unknown to Stripe | a new one is created |
+   | complete, and the webhook has recorded its Payment | a new one is created |
+   | complete, but no Payment yet | **409**: the buyer just paid and the cart is about to empty |
+
+   "Same contents" compares a fingerprint of plan, Stripe price and quantity per line,
+   stored in the session's `metadata.cart_fingerprint`. So a price edit also counts as
+   changed.
+5. Otherwise creates a `mode: "payment"` Checkout Session on the seller's account. No
+   idempotency key of ours; the SDK adds its own for network retries.
+6. Stores the session id on the cart.
 
 `success_url` is `{FRONTEND_URL}/{slug}/checkout/success?session_id={CHECKOUT_SESSION_ID}`
 and `cancel_url` is `{FRONTEND_URL}/{slug}/cart`. The webhook later records the payment
@@ -257,7 +272,8 @@ and empties the cart.
 | 404 | `{"cart": "No cart to check out."}` | no cart here for this browser |
 | 400 | `{"cart": "Your cart is empty."}` | |
 | 409 | `{"cart": "Some items are not available for purchase right now."}` | a plan has no Stripe price (never synced) |
-| 502 | `{"detail": "Could not start checkout, try again."}` | Stripe error |
+| 409 | `{"cart": "Your payment for this cart is still being processed."}` | the cart's session was paid and the webhook hasn't recorded it yet, usually for a few seconds. For a delayed payment method, until it settles or fails. |
+| 502 | `{"detail": "Could not start checkout, try again."}` | Stripe error, including the buyer paying a stale session in another tab at the moment it was being expired. A retry then gets the 409 above. |
 
 **Example**
 
@@ -626,7 +642,7 @@ account, so one seller can't write against another's customers.
 |---|---|
 | `checkout.session.completed` | payment mode: `Payment` + one `Order` per line, cart emptied. Subscription mode: sync the `Subscription`, release the seat. Skipped while the payment is still pending. |
 | `checkout.session.async_payment_succeeded` | same as completed. Deduplicated on `cs_`. |
-| `checkout.session.async_payment_failed` | log only; the cart is kept for a retry |
+| `checkout.session.async_payment_failed` | keeps the cart for a retry and clears its stored session id, so the next checkout starts a new session instead of answering "still being processed" |
 | `checkout.session.expired` | release the seat; unlink the session from the cart |
 | `invoice.paid` | `Payment` (`in_`) + `Order` per line, linked to the `Subscription`. This covers first charges, $0 trial invoices and renewals. |
 | `invoice.payment_failed` | re-sync the subscription (→ `past_due` / `unpaid`). No `Payment`. |

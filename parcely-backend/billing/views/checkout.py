@@ -79,7 +79,11 @@ class CreateCheckoutSessionAPIView(_BuyerCheckoutAPIView):
         if error:
             return error
 
-        # Atomic only around find_cart, which takes row locks and may claim or merge.
+        # The cart row lock that find_cart takes is held across the Stripe calls, because
+        # it is what makes a double click resume one session rather than create two.
+        # Unlike the Product lock the subscription view avoids holding, this one only
+        # queues requests for this one cart: the buyer's own clicks and edits, and the
+        # webhook emptying it.
         with transaction.atomic():
             cart = find_cart(
                 storefront,
@@ -94,30 +98,36 @@ class CreateCheckoutSessionAPIView(_BuyerCheckoutAPIView):
 
             items = list(cart.items.select_related("plan__product").order_by("id"))
 
-        if not items:
-            return Response(
-                {"cart": "Your cart is empty."}, status=status.HTTP_400_BAD_REQUEST
-            )
+            if not items:
+                return Response(
+                    {"cart": "Your cart is empty."}, status=status.HTTP_400_BAD_REQUEST
+                )
 
-        if any(not i.plan.stripe_price_id for i in items):
-            return Response(
-                {"cart": "Some items are not available for purchase right now."},
-                status=status.HTTP_409_CONFLICT,
-            )
+            if any(not i.plan.stripe_price_id for i in items):
+                return Response(
+                    {"cart": "Some items are not available for purchase right now."},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
-        try:
-            session = stripe_checkout.create_cart_session(
-                customer=customer, cart=cart, items=items, storefront=storefront
-            )
-        except stripe.StripeError:
-            return Response(
-                {"detail": "Could not start checkout, try again."},
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
+            try:
+                session = stripe_checkout.cart_session(
+                    customer=customer, cart=cart, items=items, storefront=storefront
+                )
+            except stripe_checkout.CartSessionPending:
+                return Response(
+                    {"cart": "Your payment for this cart is still being processed."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            except stripe.StripeError:
+                return Response(
+                    {"detail": "Could not start checkout, try again."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
 
-        # Through the queryset rather than cart.save(): full_clean has nothing to add here,
-        # and this cannot trip over a cart another request has since touched.
-        Cart.objects.filter(pk=cart.pk).update(stripe_checkout_session_id=session.id)
+            # Through the queryset rather than cart.save(): full_clean has nothing to add
+            # here. Written whether the session is new or resumed, which is a no-op for
+            # the latter.
+            Cart.objects.filter(pk=cart.pk).update(stripe_checkout_session_id=session.id)
 
         return Response({"url": session.url, "session_id": session.id})
 

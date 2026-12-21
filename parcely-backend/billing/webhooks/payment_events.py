@@ -359,8 +359,13 @@ def handle_checkout_session_completed(event_obj, event) -> None:
 
 def handle_checkout_session_async_payment_failed(event_obj, event) -> None:
     # Nothing to undo - no Payment was written, and the cart is deliberately left intact
-    # so the buyer can retry with another method.
+    # so the buyer can retry with another method. The session id is let go, though: the
+    # session stays `complete` with no Payment forever, which checkout reads as a payment
+    # still processing and would refuse to start another.
     logger.info("Async payment failed for session %s", event_obj.id)
+    Cart.objects.filter(stripe_checkout_session_id=event_obj.id).update(
+        stripe_checkout_session_id=None
+    )
 
 
 def handle_checkout_session_expired(event_obj, event) -> None:

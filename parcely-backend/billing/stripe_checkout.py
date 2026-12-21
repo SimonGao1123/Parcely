@@ -16,9 +16,11 @@ those rows belong to the webhook handlers.
 
 import hashlib
 
+import stripe
 from django.conf import settings
 
 from billing.connect_api import _client
+from billing.models import Payment
 
 
 def _account_id(storefront) -> str:
@@ -50,9 +52,15 @@ def ensure_stripe_customer(customer, storefront) -> str:
     return stripe_customer.id
 
 
-def _create(*, customer, storefront, params, idempotency_key):
-    """Fill in the parts both kinds of session share and make the call."""
-    account_id = _account_id(storefront)
+def _create(*, customer, storefront, params, idempotency_key=None):
+    """Fill in the parts both kinds of session share and make the call.
+
+    Without an idempotency_key the SDK generates one per call and reuses it across its
+    own network retries, so a retried request still makes only one session.
+    """
+    options = {"stripe_account": _account_id(storefront)}
+    if idempotency_key:
+        options["idempotency_key"] = idempotency_key
 
     params = {
         "customer": ensure_stripe_customer(customer, storefront),
@@ -66,13 +74,86 @@ def _create(*, customer, storefront, params, idempotency_key):
         **params,
     }
 
-    return _client.v1.checkout.sessions.create(
-        params,
-        {"stripe_account": account_id, "idempotency_key": idempotency_key},
+    return _client.v1.checkout.sessions.create(params, options)
+
+
+class CartSessionPending(Exception):
+    """The cart's last session was paid and the webhook has not recorded it yet.
+
+    Starting another session now would let the buyer pay twice for the same items, so
+    the view refuses until fulfilment clears the cart.
+    """
+
+
+def _cart_fingerprint(items) -> str:
+    # The price id is in here, not just the plan, so a price edit makes the open session
+    # stale: it would charge the old amount for a plan that now costs something else.
+    text = ";".join(f"{i.plan_id}:{i.plan.stripe_price_id}x{i.quantity}" for i in items)
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def cart_session(*, customer, cart, items, storefront):
+    """The session to send the buyer to: the cart's open one if it still describes this
+    purchase, otherwise a new one.
+
+    The caller must hold the cart row lock for the whole call. The lock is what stops a
+    double click from making two sessions, which an idempotency key used to do - but a
+    key also replayed a completed session to a buyer purchasing the same items again,
+    and refused outright when a different buyer or a new price reused it.
+    """
+    fingerprint = _cart_fingerprint(items)
+    if cart.stripe_checkout_session_id:
+        existing = _resumable_cart_session(
+            cart.stripe_checkout_session_id,
+            stripe_customer_id=ensure_stripe_customer(customer, storefront),
+            fingerprint=fingerprint,
+            storefront=storefront,
+        )
+        if existing is not None:
+            return existing
+    return _create_cart_session(
+        customer=customer, cart=cart, items=items, storefront=storefront,
+        fingerprint=fingerprint,
     )
 
 
-def create_cart_session(*, customer, cart, items, storefront):
+def _resumable_cart_session(session_id, *, stripe_customer_id, fingerprint, storefront):
+    """The stored session if the buyer can carry on with it, else None.
+
+    A stale session that is still open is expired on the way out, so a cart never has
+    two payable sessions: paying an old one from a forgotten tab would charge for items
+    the buyer has since removed.
+    """
+    options = {"stripe_account": _account_id(storefront)}
+    try:
+        session = _client.v1.checkout.sessions.retrieve(session_id, {}, options)
+    except stripe.InvalidRequestError:
+        # Unknown to this account, e.g. the seller re-onboarded. Nothing to resume.
+        return None
+
+    if session.status == "open":
+        metadata = getattr(session, "metadata", None)
+        if (
+            session.customer == stripe_customer_id
+            and getattr(metadata, "cart_fingerprint", None) == fingerprint
+        ):
+            return session
+        # A different buyer ("Not you?") or different contents. If the buyer pays it in
+        # another tab between the retrieve and this call, Stripe refuses the expire and
+        # the StripeError reaches the view as a 502; the retry then sees `complete`.
+        _client.v1.checkout.sessions.expire(session_id, {}, options)
+        return None
+
+    if session.status == "complete" and not Payment.objects.filter(
+        stripe_checkout_session_id=session_id
+    ).exists():
+        raise CartSessionPending()
+
+    # Expired, or complete and already fulfilled.
+    return None
+
+
+def _create_cart_session(*, customer, cart, items, storefront, fingerprint):
     """A one-time purchase of everything in the cart.
 
     Always payment mode: the cart refuses subscription plans, so no line here can be
@@ -87,12 +168,6 @@ def create_cart_session(*, customer, cart, items, storefront):
         for item in items
     ]
 
-    # Scoped to the cart's contents so a double-clicked button returns the session Stripe
-    # already made instead of minting a second one. Changing the cart legitimately produces
-    # a new key.
-    fingerprint = ";".join(f"{i.plan_id}x{i.quantity}" for i in items)
-    digest = hashlib.sha256(fingerprint.encode()).hexdigest()[:32]
-
     return _create(
         customer=customer,
         storefront=storefront,
@@ -103,9 +178,11 @@ def create_cart_session(*, customer, cart, items, storefront):
                 "customer_id": str(customer.id),
                 "cart_id": str(cart.id),
                 "storefront_id": str(storefront.id),
+                # Read back by _resumable_cart_session to tell whether this session still
+                # matches the cart, without listing its line items.
+                "cart_fingerprint": fingerprint,
             },
         },
-        idempotency_key=f"cart-{cart.id}-{digest}",
     )
 
 

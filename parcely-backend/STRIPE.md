@@ -416,6 +416,25 @@ name the session that started it.
 `pi_` is stored on the payment-mode row even though `cs_` already identifies it,
 because **a refund or dispute names the PaymentIntent, never the session.**
 
+**A cart resumes its session instead of relying on an idempotency key.** The cart
+endpoint keeps the cart row locked across the Stripe calls and looks at
+`Cart.stripe_checkout_session_id`:
+- **Resumed:** the session is open, for the same `cus_`, with the same
+  `metadata.cart_fingerprint` (plan, price and quantity per line).
+- **Expired, then replaced:** the session is open but stale. Expiring it first means
+  a cart never has two payable sessions.
+- **Replaced:** the session is expired, or complete and already fulfilled.
+- **Refused with 409:** the session is complete but no Payment has been recorded yet.
+
+A content-derived idempotency key did this job before, and it failed in three ways
+because a key outlives the session it describes (24 hours at Stripe):
+- It replayed the completed session to a buyer purchasing the same items again.
+- It errored when a different buyer ("Not you?") or a new price reused it.
+- It left the previous session payable after the cart changed.
+
+The subscription endpoint keeps its key. The reservation already gives it one
+session at a time, dying together with the session.
+
 ### 3.3 Why `Subscription` maps to `si_`
 
 **A Checkout Session creates at most one Stripe Subscription.** N recurring items
@@ -652,7 +671,7 @@ checkout.session.completed          mode=payment      → Payment + Orders + cle
                                     mode=subscription → sync Subscription,
                                                         release reservation, NO Payment
 checkout.session.async_payment_succeeded  same payment-mode path, deduped on cs_
-checkout.session.async_payment_failed     nothing — log, leave the cart for a retry
+checkout.session.async_payment_failed     leave the cart for a retry, clear its stored session id
 checkout.session.expired                  delete the reservation, null the cart's cs_
 invoice.paid                              Payment(in_, pi_) + one Order per line
 invoice.payment_failed                    refetch + sync (→ past_due/unpaid). No Payment
