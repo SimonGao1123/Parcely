@@ -49,13 +49,13 @@ in a [Cart](cart.md#cart).
 | Field | Values |
 |---|---|
 | `theme` | `minimalist` (default), `professional`, `artist`, `contemporary`, `timeless` |
-| `currency` | `usd` (default), `eur`, `cad`. Every product in the store is priced in it. |
+| `currency` | read-only. The owner's [`Me.currency`](accounts.md#me) (`usd`, `eur` or `cad`), shared by every storefront they own. Every product is priced in it. |
 | `style` | all five keys required. Colors are hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`). `font_family` is one of `Inter`, `Roboto`, `Playfair Display`, `Roboto Mono`. `font_scale` and `line_spacing` are 0.5–3.0. |
 | `logo_image`, `banner_image` | a [Blob](s3.md#blob) or `null` |
 | `owner` | [PublicOwner](accounts.md#publicowner) |
 | `homepage` | a [PageSummary](#pagesummary). Created automatically with the storefront, titled "Home". |
 
-Writable fields: `title`, `description`, `theme`, `style`, `currency`, `is_draft`,
+Writable fields: `title`, `description`, `theme`, `style`, `is_draft`,
 `logo_image_id`, `banner_image_id`, `homepage_id`. The `*_id` fields are write-only and
 accept `null`.
 
@@ -65,9 +65,6 @@ accept `null`.
 [PageSummary](#pagesummary). The themed navbar uses that list. Product pages are left out
 on purpose; [List pages](#list-pages) returns them.
 
-It also carries `currency_locked` (read-only boolean): `true` once any plan in the
-storefront has a Stripe Price, after which [Update a storefront](#update-a-storefront)
-rejects a `currency` change.
 
 ### PageSummary
 
@@ -198,7 +195,7 @@ its homepage (a page titled "Home") in the same save. New storefronts are drafts
 |---|---|
 | `title` | required |
 | `description` | optional |
-| `theme`, `currency`, `style`, `is_draft` | optional; defaults as in [StorefrontSummary](#storefrontsummary) |
+| `theme`, `style`, `is_draft` | optional; defaults as in [StorefrontSummary](#storefrontsummary) |
 | `logo_image_id`, `banner_image_id` | optional [Blob](s3.md#blob) ids. Must be images you uploaded. |
 
 **Response**: `201` [StorefrontSummary](#storefrontsummary), with `homepage` filled in.
@@ -220,7 +217,7 @@ POST /storefronts/
 Authorization: Bearer …
 Content-Type: application/json
 
-{"title": "Coffee Co", "description": "Small-batch roasts", "theme": "minimalist", "currency": "usd"}
+{"title": "Coffee Co", "description": "Small-batch roasts", "theme": "minimalist"}
 ```
 
 ```json
@@ -297,12 +294,12 @@ GET /storefronts/coffee-co/details/
 | **Called from** | `lib/api/storefront/updateStorefront.ts` ← `app/(storefront)/_components/editor/storefrontSettings.tsx` (`/{slug}/settings`) |
 
 What it does: edits any writable field, including publishing (`is_draft: false`),
-choosing a homepage and changing currency.
+and choosing a homepage.
 
 - **Changing `title` changes `slug`.** The response carries the new slug; redirect to it.
-- **`currency` is rejected (`400`) once any plan in the storefront has a Stripe Price.**
-  Stripe Prices can't change currency, so the edit is only allowed before the first
-  plan exists. Resending the current value is fine.
+- **`currency` isn't writable here.** It's the seller's, so it's changed with
+  [Update the signed-in user](accounts.md#update-the-signed-in-user); a `currency`
+  key in this body is ignored.
 
 **Request**: any subset of the writable fields in
 [StorefrontSummary](#storefrontsummary).

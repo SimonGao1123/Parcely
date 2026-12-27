@@ -1,3 +1,5 @@
+import type { Currency } from "@/types/storefront";
+
 // Mirrors AppUserSerializer — clerk_id and username are deliberately not exposed.
 export type User = {
     id: number;
@@ -21,6 +23,10 @@ export type CardPaymentsStatus = "active" | "pending" | "restricted" | "unsuppor
 export type Me = User & {
     card_payments_status: CardPaymentsStatus | null; // null until a connected account exists
     can_sell: boolean;
+    currency: Currency; // seller-wide; every storefront they own prices in it
+    // true once any plan in any of their storefronts has a Stripe Price; the
+    // backend then rejects a currency change
+    currency_locked: boolean;
 };
 
 // Mirrors PublicOwnerSerializer — a storefront owner as seen by anyone, including

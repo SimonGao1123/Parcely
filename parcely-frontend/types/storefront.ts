@@ -3,7 +3,8 @@ import type { PageSummary } from "@/types/page";
 import type { FontFamily } from "@/types/style";
 import type { PublicOwner } from "@/types/user";
 
-// Storefront-wide: every product under it is priced in this currency.
+// Seller-wide: set on the owner (Me.currency), so every storefront they own and
+// every product under them is priced in it.
 export type Currency = "usd" | "eur" | "cad";
 
 export type Theme =
@@ -31,7 +32,7 @@ export type StorefrontSummary = {
     slug: string;
     theme: Theme;
     style: StorefrontStyle;
-    currency: Currency;
+    currency: Currency; // read-only, the owner's; changed through updateMe
     logo_image: MediaBlob | null;
     banner_image: MediaBlob | null;
     owner: PublicOwner;
@@ -44,6 +45,4 @@ export type StorefrontSummary = {
 // Mirrors StoreFrontSerializer.
 export type Storefront = StorefrontSummary & {
     pages: PageSummary[];
-    // true once any plan has a Stripe Price; the backend then rejects a currency change
-    currency_locked: boolean;
 };

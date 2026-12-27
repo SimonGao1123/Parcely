@@ -41,7 +41,7 @@ The cart and checkout endpoints all refuse draft storefronts (404).
 ```
 
 - `total_cents` is `Σ price_cents × quantity`, before tax. Every line is in the
-  storefront's single currency.
+  seller's single currency.
 - `public_session_id` is set on guest carts and `null` on user carts. A client that
   receives a non-null value should store it; it's the only way back to the cart.
 - `storefront` is a [StorefrontSummary](store.md#storefrontsummary). `user` is the owner's

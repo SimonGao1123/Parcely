@@ -2,9 +2,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from common.models import TimestampedModel
-from accounts.models import Customer
+from accounts.models import Currency, Customer
 from products.models import Plan, Product
-from store.models import Currency
 # Create your models here.
 
 

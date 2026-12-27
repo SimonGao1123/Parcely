@@ -62,9 +62,10 @@ def _price_params(plan) -> dict:
     params = {
         "product": plan.stripe_product_id,
         "unit_amount": plan.price_cents,
-        # From the storefront, never the plan - that centralization is what keeps
-        # every line item on one invoice in a single currency, which Stripe requires.
-        "currency": plan.product.storefront.currency.lower(),
+        # From the seller, never the plan or storefront. That centralization keeps
+        # every line item on one invoice, and every subscription on the seller's
+        # shared Customer, in a single currency, which Stripe requires.
+        "currency": plan.product.storefront.owner.currency.lower(),
         "metadata": _metadata(plan),
     }
     if plan.product.is_subscription:

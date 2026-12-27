@@ -134,8 +134,8 @@ Relationships only — field lists live in `models.py` and drift if duplicated.
 ```
 CATALOG                                  IDENTITY
 StoreFront ──► Product ──► Plan          AppUser ──► Customer
- (currency)   (is_subscription,           (seller)    (verified email;
-               max_capacity)                           cus_ minted lazily)
+              (is_subscription,           (seller;    (verified email;
+               max_capacity)               currency)   cus_ minted lazily)
                                               │ owner
 CART — one-time lines ONLY                    ▼
 Cart ──► CartItem ──► Plan                StoreFront
@@ -298,12 +298,16 @@ plans under one product would produce indistinguishable receipts and no per-plan
 revenue breakdown in the seller's dashboard. Both options cost two ID columns; this
 one just puts them on `Plan`.
 
-Currency comes from the **storefront**, not the plan. Stripe rejects
-mixed-currency invoices, so that centralization is load-bearing, not cosmetic.
-Because a Price's currency is immutable, `StoreFrontSummarySerializer.validate_currency`
-refuses a currency edit once any plan in the storefront has a `stripe_price_id`
-(`StoreFront.currency_locked`). Before that the edit is free, and every Price
-created afterwards picks up the new currency.
+Currency comes from the **seller** (`AppUser.currency`), not the plan or the
+storefront. Stripe rejects mixed-currency invoices, and it refuses one Customer
+active subscriptions in two currencies. A buyer's `Customer` is scoped to the
+seller, so it is shared by all their storefronts, and a per-storefront currency
+would let one buyer subscribe in USD at one storefront and CAD at another. That
+centralization is load-bearing, not cosmetic.
+Because a Price's currency is immutable, `MeUpdateSerializer.validate_currency`
+(`PATCH /accounts/me/`) refuses a currency edit once any plan in any of the seller's
+storefronts has a `stripe_price_id` (`AppUser.currency_locked`). Before that the edit
+is free, and every Price created afterwards picks up the new currency.
 
 `is_subscription` has no Stripe counterpart. `max_capacity` has none either —
 **Stripe will happily oversell** — so the seat check is enforced entirely locally,
@@ -321,7 +325,7 @@ Stripe Product   name         "Product — Plan title" (or the product name alon
                  active       product.is_active
                  metadata     plan_id, product_id, storefront_id
 Stripe Price     unit_amount  plan.price_cents
-                 currency     storefront.currency
+                 currency     storefront.owner.currency
                  recurring    {interval, interval_count}  subscriptions only
                  metadata     plan_id  ← what lets an archived price still resolve
 ```

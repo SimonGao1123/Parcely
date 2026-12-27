@@ -26,7 +26,9 @@ through `Customer.user`. The same person buying from two sellers is two `Custome
   "created_at": "2026-11-01T17:02:11Z",
   "updated_at": "2026-12-01T09:00:00Z",
   "card_payments_status": "active",
-  "can_sell": true
+  "can_sell": true,
+  "currency": "usd",
+  "currency_locked": true
 }
 ```
 
@@ -34,6 +36,8 @@ through `Customer.user`. The same person buying from two sellers is two `Custome
 |---|---|
 | `card_payments_status` | `null` (no Stripe account yet), `"pending"`, `"restricted"`, `"unsupported"` or `"active"`. Copied verbatim from Stripe. |
 | `can_sell` | `true` only when `card_payments_status == "active"`. Gate on this rather than comparing the status string. |
+| `currency` | `usd` (default), `eur` or `cad`. Every product in every storefront the user owns is priced in it; storefronts echo it read-only. Writable only through [Update the signed-in user](#update-the-signed-in-user). |
+| `currency_locked` | `true` once any plan in any of the user's storefronts has a Stripe Price. A `currency` change is then refused. |
 
 ### PublicOwner
 
@@ -56,8 +60,7 @@ email, because the storefront lists are public.
 | **View** | `accounts/views.py` `me` |
 | **Called from** | `lib/api/auth/getMe.ts`, which returns `null` on any non-2xx. Used by the `personal` and `create_storefront` layouts, the profile page, `myPurchasesView`, the cart and subscribe pages (to lock the email field to the account's address), `storePurchasesView`, and `requireOwner` (editor access) |
 
-What it does: returns the caller's own record and their Stripe selling status. It's a
-read only. The middleware creates the `AppUser` on a first request if the Clerk webhook
+What it does: returns the caller's own record and their Stripe selling status. The middleware creates the `AppUser` on a first request if the Clerk webhook
 hasn't yet.
 
 **Request**: no params, no body.
@@ -81,7 +84,58 @@ Authorization: Bearer eyJhbGciOi…
 ```json
 200 {"id": 7, "email": "seller@example.com", "first_name": "Ada", "last_name": "Lovelace",
      "profile_picture": null, "created_at": "…", "updated_at": "…",
-     "card_payments_status": "restricted", "can_sell": false}
+     "card_payments_status": "restricted", "can_sell": false,
+     "currency": "usd", "currency_locked": false}
+```
+
+---
+
+## Update the signed-in user
+
+| | |
+|---|---|
+| **URL** | `PATCH /accounts/me/` |
+| **Auth** | Signed in |
+| **Headers** | `Authorization` |
+| **View** | `accounts/views.py` `me` (validated by `MeUpdateSerializer`) |
+| **Called from** | `lib/api/auth/updateMe.ts` ← `app/(main)/_components/currencySetting.tsx` (`/profile`) |
+
+What it does: changes the seller's currency. That's the only writable field. Name,
+email and picture are synced from Clerk, and any other key in the body is ignored.
+
+- **`currency` is refused once any plan in any of the user's storefronts has a Stripe
+  Price** (`currency_locked`). Stripe Prices can't change currency, so every plan in
+  every storefront has to be deleted first. Resending the current value is fine.
+- Plans created after a change get Prices in the new currency.
+
+**Request**
+
+| Field | Rules |
+|---|---|
+| `currency` | optional; `usd`, `eur` or `cad` |
+
+**Response**: `200` [Me](#me).
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 400 | `{"currency": ["Currency can't be changed once any product in any of your storefronts has a plan."]}` | `currency_locked` and the value differs |
+| 400 | `{"currency": ["\"gbp\" is not a valid choice."]}` | unknown currency |
+| 403 | `{"detail": "Authentication credentials were not provided."}` | not signed in |
+
+**Example**
+
+```http
+PATCH /accounts/me/
+Authorization: Bearer eyJhbGciOi…
+Content-Type: application/json
+
+{"currency": "cad"}
+```
+
+```json
+200 {"id": 7, …, "currency": "cad", "currency_locked": false}
 ```
 
 ---

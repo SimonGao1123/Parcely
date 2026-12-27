@@ -25,6 +25,9 @@ class StoreFrontSummarySerializer(serializers.ModelSerializer):
     logo_image = BlobSerializer(read_only=True)
     banner_image = BlobSerializer(read_only=True)
     owner = PublicOwnerSerializer(read_only=True)
+    # The seller's, shared by all their storefronts. Read-only here; it is set
+    # through PATCH /accounts/me/. owner is already select_related on every path.
+    currency = serializers.CharField(source="owner.currency", read_only=True)
     logo_image_id = serializers.PrimaryKeyRelatedField(
         queryset=Blob.objects.all(), source="logo_image", write_only=True,
         required=False, allow_null=True,
@@ -52,20 +55,14 @@ class StoreFrontSummarySerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'slug', 'created_at', 'updated_at']
 
-    # Only here because UpdateStoreFrontAPIView writes through this serializer.
-    # Comparing against the current value keeps a PATCH that resends it working.
-    def validate_currency(self, value):
-        if self.instance and value != self.instance.currency and self.instance.currency_locked:
-            raise serializers.ValidationError(
-                "Currency can't be changed once any product has a plan."
-            )
-        return value
-
 # use when actually opening a SPECIFIC storefront, so pages can be populated in the navbar
 class StoreFrontSerializer(serializers.ModelSerializer):
     logo_image = BlobSerializer(read_only=True)
     banner_image = BlobSerializer(read_only=True)
     owner = PublicOwnerSerializer(read_only=True)
+    # The seller's, shared by all their storefronts. Read-only here; it is set
+    # through PATCH /accounts/me/. owner is already select_related on every path.
+    currency = serializers.CharField(source="owner.currency", read_only=True)
     pages = PageSummarySerializer(many=True, read_only=True)
 
     logo_image_id = serializers.PrimaryKeyRelatedField(
@@ -79,10 +76,6 @@ class StoreFrontSerializer(serializers.ModelSerializer):
     
     homepage = PageSummarySerializer(read_only=True) # so we can automatically navigate to homepage with the slug
 
-    # Detail only: one EXISTS per storefront would be an N+1 on the list views.
-    # The settings page reads it to disable the currency picker.
-    currency_locked = serializers.BooleanField(read_only=True)
-
     homepage_id = serializers.PrimaryKeyRelatedField(
         queryset=Page.objects.all(), source="homepage", write_only=True,
         required=False, allow_null=True,
@@ -95,7 +88,7 @@ class StoreFrontSerializer(serializers.ModelSerializer):
             "logo_image", "banner_image", "owner",
             "logo_image_id", "banner_image_id",
             "created_at", "updated_at", "is_draft",
-            "pages", "homepage", "homepage_id", "currency_locked"
+            "pages", "homepage", "homepage_id"
         ]
         read_only_fields = ['id', 'slug', 'created_at', 'updated_at']
 

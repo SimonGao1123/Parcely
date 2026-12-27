@@ -71,7 +71,7 @@ writing.
 | Field | Rules |
 |---|---|
 | `title` | optional; shown as "Product — Title" on Stripe receipts |
-| `price_cents` | required, ≥ 0, in the storefront's currency |
+| `price_cents` | required, ≥ 0, in the seller's currency (`Me.currency`) |
 | `billing_interval` | `day`, `week`, `month` or `year`. **Required for subscriptions, forbidden for one-time.** |
 | `billing_interval_count` | ≥ 1. Same rule. Stripe caps the total at 3 years, and over that gives a 502. |
 | `trial_period_days` | subscriptions only |

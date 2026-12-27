@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import api_view
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
-from accounts.serializers import MeSerializer, SendOTPEmailSerializer, VerifyEmailSerializer
+from accounts.serializers import MeSerializer, MeUpdateSerializer, SendOTPEmailSerializer, VerifyEmailSerializer
 from rest_framework import status
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
@@ -25,8 +25,12 @@ import string
 # Create your views here.
 MAX_ATTEMPTS = 3
 
-@api_view(['GET'])
+@api_view(['GET', 'PATCH'])
 def me(request):
+    if request.method == 'PATCH':
+        serializer = MeUpdateSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
     return Response(MeSerializer(request.user).data)
 
 

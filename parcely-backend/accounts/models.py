@@ -15,6 +15,12 @@ class CardPaymentsStatus(models.TextChoices):
     UNSUPPORTED = "unsupported", "Unsupported"
 
 
+class Currency(models.TextChoices): # can be expanded to include other currencies
+    USD = "usd", "USD"
+    EUR = "eur", "EUR"
+    CAD = "cad", "CAD"
+
+
 class AppUser(TimestampedModel):
     email = models.EmailField(unique=True, db_index=True)
     clerk_id = models.CharField(max_length=255, unique=True, db_index=True)
@@ -34,6 +40,11 @@ class AppUser(TimestampedModel):
     # still has Customers - PROTECT would otherwise make the webhook retry forever.
     is_active = models.BooleanField(default=True)
 
+    # Seller-wide, not per storefront: a buyer's Customer is scoped to the seller and
+    # Stripe refuses a Customer active subscriptions in two currencies, so every
+    # storefront the seller owns has to price in this one.
+    currency = models.CharField(max_length=3, choices=Currency.choices, default=Currency.USD)
+
     is_authenticated = True
     is_anonymous = False
 
@@ -42,6 +53,13 @@ class AppUser(TimestampedModel):
         """The single definition of the selling gate - checkout must reuse this
         rather than comparing the status string again."""
         return self.card_payments_status == CardPaymentsStatus.ACTIVE
+
+    @property
+    def currency_locked(self) -> bool:
+        # Currency is baked into every Stripe Price and immutable there, so once one
+        # exists in any storefront a change would charge buyers in a currency they
+        # weren't shown.
+        return self.storefronts.filter(products__plans__stripe_price_id__isnull=False).exists()
 
     class Meta:
         verbose_name = 'User'

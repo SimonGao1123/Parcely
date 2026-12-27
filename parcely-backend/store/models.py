@@ -27,11 +27,6 @@ def default_page_block_style():
         "padding": None,
     }
 
-class Currency(models.TextChoices): # can be expanded to include other currencies
-    USD = "usd", "USD"
-    EUR = "eur", "EUR"
-    CAD = "cad", "CAD"
-
 class Theme(models.TextChoices):
     MINIMALIST = "minimalist", "Minimalist"
     PROFESSIONAL = "professional", "Professional"
@@ -58,9 +53,8 @@ class StoreFront(TimestampedModel):
 
     theme = models.CharField(max_length=255, choices=Theme.choices, default=Theme.MINIMALIST)
 
-    # every product in a storefront is priced in this one currency, so a cart
-    # total is a plain sum
-    currency = models.CharField(max_length=3, choices=Currency.choices, default=Currency.USD)
+    # No currency column: prices use the owner's AppUser.currency, which is shared by
+    # every storefront they own.
 
     style = models.JSONField(
         default=default_storefront_style,
@@ -79,12 +73,6 @@ class StoreFront(TimestampedModel):
         self._original_title = self.title
     def __str__(self):
         return self.title
-
-    @property
-    def currency_locked(self) -> bool:
-        # Currency is baked into every Stripe Price and immutable there, so once one
-        # exists a change would charge buyers in a currency they weren't shown.
-        return self.products.filter(plans__stripe_price_id__isnull=False).exists()
 
     def clean(self): # checks if homepage referencing is actually part of storefront
         super().clean()

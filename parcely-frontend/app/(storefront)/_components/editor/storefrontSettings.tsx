@@ -6,7 +6,7 @@ import Button from "@/components/button";
 import { useUploadFile } from "@/lib/api/s3/uploadFile";
 import { deleteStorefront } from "@/lib/api/storefront/deleteStorefront";
 import { updateStorefront, type UpdateStorefrontInput } from "@/lib/api/storefront/updateStorefront";
-import type { Currency, Storefront, StorefrontStyle, Theme } from "@/types/storefront";
+import type { Storefront, StorefrontStyle, Theme } from "@/types/storefront";
 import ImagePicker from "../storefront/form/imagePicker";
 import StyleSelector from "../storefront/form/styleSelector";
 import ThemeSelector from "../storefront/form/themeSelector";
@@ -17,8 +17,6 @@ import StorefrontChromePreview from "./storefrontChromePreview";
 const inputClass =
     "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:border-stone-500 focus:outline-none";
 
-const CURRENCIES: Currency[] = ["usd", "eur", "cad"];
-
 export default function StorefrontSettings({ storefront }: { storefront: Storefront }) {
     const { upload, uploading } = useUploadFile();
 
@@ -26,7 +24,6 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
     const [description, setDescription] = useState(storefront.description ?? "");
     const [theme, setTheme] = useState<Theme>(storefront.theme);
     const [style, setStyle] = useState<StorefrontStyle>(storefront.style);
-    const [currency, setCurrency] = useState<Currency>(storefront.currency);
 
     // A staged File and a "remove" flag are separate because on a PATCH the
     // absence of a new file is not the same instruction as detaching the old
@@ -77,7 +74,6 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
         if (trimmedTitle !== storefront.title) patch.title = trimmedTitle;
         if (trimmedDescription !== storefront.description) patch.description = trimmedDescription;
         if (theme !== storefront.theme) patch.theme = theme;
-        if (currency !== storefront.currency) patch.currency = currency;
         if (JSON.stringify(style) !== JSON.stringify(storefront.style)) patch.style = style;
 
         try {
@@ -172,30 +168,18 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
                     />
                 </label>
 
+                {/* Read-only: the currency is the seller's, shared by every storefront
+                    they own, so it is edited on the profile page. */}
                 <div className="flex flex-col gap-1">
                     <span className="text-sm font-medium text-stone-700">Currency</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                        {CURRENCIES.map((option) => (
-                            <Button
-                                key={option}
-                                variant="chip"
-                                active={currency === option}
-                                disabled={storefront.currency_locked}
-                                onClick={() => setCurrency(option)}
-                            >
-                                {option.toUpperCase()}
-                            </Button>
-                        ))}
-                    </div>
-                    {storefront.currency_locked ? (
-                        <span className="text-xs text-amber-700">
-                            Locked: products in this storefront already have plans, so the currency can&apos;t be changed.
-                        </span>
-                    ) : (
-                        <span className="text-xs text-stone-500">
-                            Every product in this storefront is priced in this currency. It can&apos;t be changed once any product has a plan.
-                        </span>
-                    )}
+                    <span className="text-sm text-stone-800">{storefront.currency.toUpperCase()}</span>
+                    <span className="text-xs text-stone-500">
+                        Set once for all of your storefronts in{" "}
+                        <Link href="/profile" className="underline hover:text-stone-800">
+                            your profile
+                        </Link>
+                        . It can&apos;t be changed once any product in any storefront has a plan.
+                    </span>
                 </div>
 
                 <ThemeSelector value={theme} onChange={setTheme} />

@@ -18,10 +18,30 @@ class MeSerializer(AppUserSerializer):
     model's definition instead of comparing status strings itself.
     """
     can_sell = serializers.BooleanField(read_only=True)
+    # true once any plan in any of their storefronts has a Stripe Price; the
+    # profile page reads it to disable the currency picker
+    currency_locked = serializers.BooleanField(read_only=True)
 
     class Meta(AppUserSerializer.Meta):
-        fields = AppUserSerializer.Meta.fields + ['card_payments_status', 'can_sell']
-        read_only_fields = AppUserSerializer.Meta.read_only_fields + ['card_payments_status']
+        fields = AppUserSerializer.Meta.fields + ['card_payments_status', 'can_sell', 'currency', 'currency_locked']
+        read_only_fields = AppUserSerializer.Meta.read_only_fields + ['card_payments_status', 'currency']
+
+
+class MeUpdateSerializer(serializers.ModelSerializer):
+    """What PATCH /accounts/me/ may change. Separate from MeSerializer because
+    name, email and picture are synced from Clerk and must not be writable here."""
+
+    class Meta:
+        model = AppUser
+        fields = ['currency']
+
+    # Comparing against the current value keeps a PATCH that resends it working.
+    def validate_currency(self, value):
+        if value != self.instance.currency and self.instance.currency_locked:
+            raise serializers.ValidationError(
+                "Currency can't be changed once any product in any of your storefronts has a plan."
+            )
+        return value
 
 
 class SendOTPEmailSerializer(serializers.Serializer):
