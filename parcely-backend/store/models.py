@@ -79,7 +79,13 @@ class StoreFront(TimestampedModel):
         self._original_title = self.title
     def __str__(self):
         return self.title
-    
+
+    @property
+    def currency_locked(self) -> bool:
+        # Currency is baked into every Stripe Price and immutable there, so once one
+        # exists a change would charge buyers in a currency they weren't shown.
+        return self.products.filter(plans__stripe_price_id__isnull=False).exists()
+
     def clean(self): # checks if homepage referencing is actually part of storefront
         super().clean()
         # Creation only. A seller whose capability later degrades to `restricted`

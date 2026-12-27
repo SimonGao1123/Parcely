@@ -44,4 +44,6 @@ export type StorefrontSummary = {
 // Mirrors StoreFrontSerializer.
 export type Storefront = StorefrontSummary & {
     pages: PageSummary[];
+    // true once any plan has a Stripe Price; the backend then rejects a currency change
+    currency_locked: boolean;
 };

@@ -65,6 +65,10 @@ accept `null`.
 [PageSummary](#pagesummary). The themed navbar uses that list. Product pages are left out
 on purpose; [List pages](#list-pages) returns them.
 
+It also carries `currency_locked` (read-only boolean): `true` once any plan in the
+storefront has a Stripe Price, after which [Update a storefront](#update-a-storefront)
+rejects a `currency` change.
+
 ### PageSummary
 
 ```json
@@ -296,8 +300,9 @@ What it does: edits any writable field, including publishing (`is_draft: false`)
 choosing a homepage and changing currency.
 
 - **Changing `title` changes `slug`.** The response carries the new slug; redirect to it.
-- **Changing `currency` doesn't touch prices already pushed to Stripe.** See the known
-  gap in `STRIPE.md`.
+- **`currency` is rejected (`400`) once any plan in the storefront has a Stripe Price.**
+  Stripe Prices can't change currency, so the edit is only allowed before the first
+  plan exists. Resending the current value is fine.
 
 **Request**: any subset of the writable fields in
 [StorefrontSummary](#storefrontsummary).

@@ -300,6 +300,10 @@ one just puts them on `Plan`.
 
 Currency comes from the **storefront**, not the plan. Stripe rejects
 mixed-currency invoices, so that centralization is load-bearing, not cosmetic.
+Because a Price's currency is immutable, `StoreFrontSummarySerializer.validate_currency`
+refuses a currency edit once any plan in the storefront has a `stripe_price_id`
+(`StoreFront.currency_locked`). Before that the edit is free, and every Price
+created afterwards picks up the new currency.
 
 `is_subscription` has no Stripe counterpart. `max_capacity` has none either —
 **Stripe will happily oversell** — so the seat check is enforced entirely locally,
@@ -892,73 +896,68 @@ than striking it through — git keeps the history.
    fix it. Fix: an `AppUser.stripe_account_closed` boolean set from the real
    `Account.closed` signal, gate the 409 on that, and let `card_payments_status`
    stay a faithful mirror.
-2. **Editing `StoreFront.currency` does not reprice anything.** Currency is baked
-   into each Stripe Price and is immutable there, and the settings page exposes the
-   field. Every existing Price keeps the old currency while the cart labels totals
-   in the new one — the buyer is charged in a currency they were not shown. Either
-   forbid the edit once any plan has a `stripe_price_id`, or fan out a reprice.
-3. **No real email provider** (§4.1), and **no rate limiting** anywhere — `send-otp`
+2. **No real email provider** (§4.1), and **no rate limiting** anywhere — `send-otp`
    will email any address as often as it is called, and `verify-email` is guarded
    only by the 3-attempt counter per code.
-4. **No buyer self-service.** The only cancellation path is the seller's Remove
+3. **No buyer self-service.** The only cancellation path is the seller's Remove
    (block + cancel immediately). A buyer cannot cancel, see invoices on Stripe, or
    change a card. The natural fit is a Stripe Customer Portal session on the
    connected account, authorised by a fresh OTP (§4.1), with a portal configuration
    per connected account.
-5. **Refunds and disputes are unmodelled.** `Payment` has no status column by
+4. **Refunds and disputes are unmodelled.** `Payment` has no status column by
    design, so there is nowhere to record them, and `charge.refunded` /
    `charge.dispute.created` are not subscribed.
 **Correctness, narrower**
 
-6. **A Stripe-side item removal silently ends a subscription locally.**
+5. **A Stripe-side item removal silently ends a subscription locally.**
    `_sync_subscription` marks rows whose `si_` vanished as `canceled`. Correct for
    a plan swap, but indistinguishable from a seller removing an item in the
    dashboard, and nothing records which it was.
-7. **Adoption can drop a status write.** If the account webhook's adoption UPDATE
+6. **Adoption can drop a status write.** If the account webhook's adoption UPDATE
    in `_adopt_by_metadata` waits on the lock `start_onboarding` holds, it then
    matches zero rows (the id is already set), returns `None`, and the event is
    recorded as processed with nothing written. Self-heals on the next event. Fix:
    on a zero-row update, accept a user who already holds this account id.
-8. **Partial archive on a failed plan delete.** The row is deleted first and the
+7. **Partial archive on a failed plan delete.** The row is deleted first and the
    Stripe calls follow. If archiving the Price succeeds and archiving the Product
    fails, the rollback restores a `Plan` that looks sellable but points at an
    archived Price.
-9. **Concurrent price edits can leave an extra active Price.** `PlanUpdateAPIView`
-    does not lock the row; two simultaneous edits each create a Price and archive
-    what they read as the old one. Needs `select_for_update()`.
-10. **`products.create` has no idempotency key** (only `prices.create` does). A
-    commit failure after Stripe answered leaves an orphan `prod_` on retry —
-    harmless, identifiable by `metadata.plan_id`, but nothing sweeps them.
-11. **No retry sweeper.** Stripe's own retries now work (§5.1), but once they are
+8. **Concurrent price edits can leave an extra active Price.** `PlanUpdateAPIView`
+   does not lock the row; two simultaneous edits each create a Price and archive
+   what they read as the old one. Needs `select_for_update()`.
+9. **`products.create` has no idempotency key** (only `prices.create` does). A
+   commit failure after Stripe answered leaves an orphan `prod_` on retry —
+   harmless, identifiable by `metadata.plan_id`, but nothing sweeps them.
+10. **No retry sweeper.** Stripe's own retries now work (§5.1), but once they are
     exhausted `StripeEvent.error` is written and never read;
     `idx_stripe_event_unprocessed` exists for a sweeper that does not.
-12. **The last spot looks sold out to the buyer holding it.** `spots_left` counts
+11. **The last spot looks sold out to the buyer holding it.** `spots_left` counts
     every unexpired reservation, while `capacity.claim()` excludes the caller's
     own. A buyer who backs out of Stripe on a one-spot product sees "Sold out" and
     no Continue for up to 30 minutes, so the "retry resumes the same session" path
     only works while other spots remain. Fix: report `spots_left` excluding the
     verified customer, or let `claim` decide instead of hiding Continue.
-13. **`_sync_subscription` is not atomic on subscription events.** The retire
+12. **`_sync_subscription` is not atomic on subscription events.** The retire
     UPDATE and the upserts can commit separately if it fails midway (the checkout
     path wraps it; `customer.subscription.*` does not).
-14. **Invoice lines have no plan-by-metadata fallback.** A line with no local
+13. **Invoice lines have no plan-by-metadata fallback.** A line with no local
     subscription whose price was archived is dropped (`_plan_by_price` only).
 
 **Hygiene and UX**
 
-15. **`StripeEvent.payload` stores buyer PII** (email, address, card last4)
+14. **`StripeEvent.payload` stores buyer PII** (email, address, card last4)
     unencrypted, readable in Django admin, with no retention policy. Never
     subscribe the Connect endpoint to `*`.
-16. **No "not sellable" signal.** A plan without a `stripe_price_id` looks
+15. **No "not sellable" signal.** A plan without a `stripe_price_id` looks
     identical to a healthy one in the API; checkout answers 409. There is no
     backfill command — the `sync_stripe_catalog` the old notes refer to was never
     committed.
-17. **`billing_interval_count` has no upper bound locally.** Stripe caps intervals
+16. **`billing_interval_count` has no upper bound locally.** Stripe caps intervals
     at 3 years and the seller sees a generic 502 rather than a field error.
-18. **Long transactions.** Product update and delete hold a transaction across one
+17. **Long transactions.** Product update and delete hold a transaction across one
     Stripe round trip per plan. Fine at current sizes; the line that justifies a
     job queue when crossed.
-19. **Small things:** draft storefronts sync their catalog to Stripe; platform
+18. **Small things:** draft storefronts sync their catalog to Stripe; platform
     events delivered to the Connect endpoint are recorded with a null account and
     dispatched with `account_id = None` (lookups match nothing, but it is noise);
     `Customer.default_pm_brand` / `default_pm_last4` are never written (the card

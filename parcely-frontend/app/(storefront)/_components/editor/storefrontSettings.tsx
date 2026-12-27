@@ -180,15 +180,22 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
                                 key={option}
                                 variant="chip"
                                 active={currency === option}
+                                disabled={storefront.currency_locked}
                                 onClick={() => setCurrency(option)}
                             >
                                 {option.toUpperCase()}
                             </Button>
                         ))}
                     </div>
-                    <span className="text-xs text-stone-500">
-                        Every product in this storefront is priced in this currency.
-                    </span>
+                    {storefront.currency_locked ? (
+                        <span className="text-xs text-amber-700">
+                            Locked: products in this storefront already have plans, so the currency can&apos;t be changed.
+                        </span>
+                    ) : (
+                        <span className="text-xs text-stone-500">
+                            Every product in this storefront is priced in this currency. It can&apos;t be changed once any product has a plan.
+                        </span>
+                    )}
                 </div>
 
                 <ThemeSelector value={theme} onChange={setTheme} />
