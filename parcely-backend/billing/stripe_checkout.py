@@ -174,6 +174,9 @@ def _create_cart_session(*, customer, cart, items, storefront, fingerprint):
         params={
             "mode": "payment",
             "line_items": line_items,
+            # Makes Stripe email a receipt whatever the seller's own email settings say.
+            # Payment mode only - subscription receipts are sent from invoice.paid.
+            "payment_intent_data": {"receipt_email": customer.email},
             "metadata": {
                 "customer_id": str(customer.id),
                 "cart_id": str(cart.id),

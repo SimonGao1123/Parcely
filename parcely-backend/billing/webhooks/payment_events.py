@@ -207,16 +207,16 @@ def mark_subscription_ended(stripe_sub) -> None:
     )
 
 
-def _card_for(payment_intent_id, account_id):
-    """(brand, last4) of the card that paid, or (None, None).
+def _charge_for(payment_intent_id, account_id):
+    """The charge that paid, or None. Read for the card shown on a payment and the receipt.
 
-    Never raises. The card is display only, so a failed lookup is logged and the payment
-    written without it - failing fulfilment would retry a sale over a cosmetic field.
+    Never raises. Neither is worth holding up a sale for, so a failed lookup is logged and
+    the payment written without them.
     Called outside the transaction, like the line_items fetch, to keep the network out of
     the locks.
     """
     if not payment_intent_id:
-        return None, None
+        return None
     try:
         intent = _client.v1.payment_intents.retrieve(
             payment_intent_id,
@@ -224,14 +224,35 @@ def _card_for(payment_intent_id, account_id):
             {"stripe_account": account_id},
         )
     except stripe.StripeError:
-        logger.warning("Could not read the card for %s", payment_intent_id)
-        return None, None
-    charge = getattr(intent, "latest_charge", None)
+        logger.warning("Could not read the charge for %s", payment_intent_id)
+        return None
+    return getattr(intent, "latest_charge", None)
+
+
+def _card_of(charge):
+    """(brand, last4) of the card behind a charge, or (None, None)."""
     details = getattr(charge, "payment_method_details", None) if charge else None
     card = getattr(details, "card", None) if details else None
     if card is None:
         return None, None
     return getattr(card, "brand", None), getattr(card, "last4", None)
+
+
+def _email_receipt(charge, email, account_id):
+    """Have Stripe email the receipt for a subscription charge.
+
+    Setting receipt_email on a charge is what sends it, whatever the seller's own email
+    settings say. It belongs to the one charge, so every renewal needs its own. Checkout
+    only accepts it up front for a cart; see stripe_checkout._create_cart_session.
+
+    Never raises: the payment is already saved, and a retry would not send it anyway.
+    """
+    try:
+        _client.v1.charges.update(
+            charge.id, {"receipt_email": email}, {"stripe_account": account_id}
+        )
+    except stripe.StripeError:
+        logger.warning("Could not send the receipt for %s", charge.id)
 
 
 # --------------------------------------------------------------------------- orders
@@ -271,7 +292,9 @@ def _fulfil_cart_session(session, account_id):
     lines = _client.v1.checkout.sessions.line_items.list(
         session.id, {"limit": 100}, {"stripe_account": account_id}
     )
-    card_brand, card_last4 = _card_for(session.payment_intent, account_id)
+    card_brand, card_last4 = _card_of(
+        _charge_for(session.payment_intent, account_id)
+    )
 
     with transaction.atomic():
         payment, created = Payment.objects.get_or_create(
@@ -407,7 +430,7 @@ def _invoice_payment_intent(invoice, account_id):
     the invoice has to be fetched again. A $0 trial invoice is skipped: nothing was charged,
     so there is nothing to find.
 
-    A StripeError propagates on purpose, unlike _card_for: this is the only handle a refund
+    A StripeError propagates on purpose, unlike _charge_for: this is the only handle a refund
     or dispute has on the payment, so the event should be retried rather than written
     without it.
     """
@@ -458,7 +481,8 @@ def handle_invoice_paid(event_obj, event) -> None:
             by_item[synced.stripe_subscription_item_id] = synced
 
     payment_intent_id = _invoice_payment_intent(invoice, account_id)
-    card_brand, card_last4 = _card_for(payment_intent_id, account_id)
+    charge = _charge_for(payment_intent_id, account_id)
+    card_brand, card_last4 = _card_of(charge)
 
     with transaction.atomic():
         payment, created = Payment.objects.get_or_create(
@@ -505,6 +529,11 @@ def handle_invoice_paid(event_obj, event) -> None:
                     price_id,
                 ),
             )
+
+    # After the commit, and only for the delivery that created the Payment, so a resent
+    # event does not email the buyer twice. No charge on a $0 trial invoice, so no receipt.
+    if charge is not None:
+        _email_receipt(charge, customer.email, account_id)
 
 
 def _line_subscription_item(line):

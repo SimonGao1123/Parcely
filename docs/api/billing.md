@@ -253,7 +253,8 @@ What it does: the last call before Stripe for a cart purchase.
    "Same contents" compares a fingerprint of plan, Stripe price and quantity per line,
    stored in the session's `metadata.cart_fingerprint`. So a price edit also counts as
    changed.
-5. Otherwise creates a `mode: "payment"` Checkout Session on the seller's account. No
+5. Otherwise creates a `mode: "payment"` Checkout Session on the seller's account, with
+   `receipt_email` set so Stripe emails the buyer a receipt (live mode only). No
    idempotency key of ours; the SDK adds its own for network retries.
 6. Stores the session id on the cart.
 
@@ -644,7 +645,7 @@ account, so one seller can't write against another's customers.
 | `checkout.session.async_payment_succeeded` | same as completed. Deduplicated on `cs_`. |
 | `checkout.session.async_payment_failed` | keeps the cart for a retry and clears its stored session id, so the next checkout starts a new session instead of answering "still being processed" |
 | `checkout.session.expired` | release the seat; unlink the session from the cart |
-| `invoice.paid` | `Payment` (`in_`, plus `pi_` fetched from Stripe unless the total is $0) + `Order` per line, linked to the `Subscription`. This covers first charges, $0 trial invoices and renewals. Invoices with no subscription are ignored. |
+| `invoice.paid` | `Payment` (`in_`, plus `pi_` fetched from Stripe unless the total is $0) + `Order` per line, linked to the `Subscription`. This covers first charges, $0 trial invoices and renewals. Invoices with no subscription are ignored. Then sets `receipt_email` on the charge so Stripe emails a receipt (live mode only; none for $0). |
 | `invoice.payment_failed` | re-sync the subscription (→ `past_due` / `unpaid`). No `Payment`. |
 | `customer.subscription.created` / `.updated` | fetch the subscription from Stripe, then sync status, period end, trial and `cancel_at_period_end` |
 | `customer.subscription.deleted` | mark canceled with `ended_at`. Rows are never deleted. |
