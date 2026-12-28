@@ -74,11 +74,8 @@ class Customer(TimestampedModel):
 
     email_verified_at = models.DateTimeField()
 
+    # Null until the first checkout - the row is created before Stripe is called.
     stripe_customer_id = models.CharField(max_length=255, unique=True, null=True, blank=True)
-
-    default_pm_brand = models.CharField(max_length=32, null=True, blank=True)
-    default_pm_last4 = models.CharField(max_length=4, null=True, blank=True) # will be null initially since create customer row
-    # BEFORE stripe is called
 
     # Set when the seller removes this buyer. Checkout refuses a blocked customer, but
     # the row and its history stay - payments, orders and subscriptions PROTECT it, and

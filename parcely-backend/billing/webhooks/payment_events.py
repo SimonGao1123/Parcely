@@ -400,18 +400,38 @@ def _invoice_subscription_metadata(invoice, key):
     return _meta(details, key)
 
 
-def _invoice_payment_intent(invoice):
-    """A $0 trial invoice is paid without a PaymentIntent, so this is often None."""
-    payments = getattr(invoice, "payments", None)
-    if payments is None or not payments.data:
+def _invoice_payment_intent(invoice, account_id):
+    """The pi_ that paid this invoice, or None when no PaymentIntent was involved.
+
+    `payments` is only returned when expanded, so the webhook payload never carries it and
+    the invoice has to be fetched again. A $0 trial invoice is skipped: nothing was charged,
+    so there is nothing to find.
+
+    A StripeError propagates on purpose, unlike _card_for: this is the only handle a refund
+    or dispute has on the payment, so the event should be retried rather than written
+    without it.
+    """
+    if not invoice.amount_paid:
         return None
-    payment = getattr(payments.data[0], "payment", None)
-    return getattr(payment, "payment_intent", None) if payment else None
+    expanded = _client.v1.invoices.retrieve(
+        invoice.id, {"expand": ["payments"]}, {"stripe_account": account_id}
+    )
+    payments = getattr(expanded, "payments", None)
+    for invoice_payment in payments.data if payments else []:
+        # An invoice can also list attempts that were canceled or never completed.
+        if invoice_payment.status == "paid":
+            return getattr(invoice_payment.payment, "payment_intent", None)
+    return None
 
 
 def handle_invoice_paid(event_obj, event) -> None:
+    """Subscription invoices only. A cart is recorded from its checkout session, so any other
+    invoice is one the seller raised in their own Stripe Dashboard - not a Parcely sale."""
     invoice = event_obj
     account_id = event.stripe_account_id
+    subscription_id = _invoice_subscription_id(invoice)
+    if not subscription_id:
+        return
 
     customer = _customer_for(
         _invoice_subscription_metadata(invoice, "customer_id"), account_id, invoice.customer
@@ -421,26 +441,23 @@ def handle_invoice_paid(event_obj, event) -> None:
         return
 
     lines = list(invoice.lines.data)
-    subscription_id = _invoice_subscription_id(invoice)
 
     # Only the first invoice of a subscription can find its items missing, and only when
     # it beats customer.subscription.created. Gating the refetch means renewals - almost
-    # every invoice - cost no extra call.
-    by_item = {}
-    if subscription_id:
-        item_ids = {
-            sid
-            for sid in (_line_subscription_item(line) for line in lines)
-            if sid
-        }
-        known = Subscription.objects.filter(stripe_subscription_item_id__in=item_ids)
-        by_item = {s.stripe_subscription_item_id: s for s in known}
-        if item_ids - set(by_item):
-            stripe_sub = _retrieve_subscription(subscription_id, account_id)
-            for synced in _sync_subscription(stripe_sub, account_id, customer):
-                by_item[synced.stripe_subscription_item_id] = synced
+    # every invoice - skip this call.
+    item_ids = {
+        sid
+        for sid in (_line_subscription_item(line) for line in lines)
+        if sid
+    }
+    known = Subscription.objects.filter(stripe_subscription_item_id__in=item_ids)
+    by_item = {s.stripe_subscription_item_id: s for s in known}
+    if item_ids - set(by_item):
+        stripe_sub = _retrieve_subscription(subscription_id, account_id)
+        for synced in _sync_subscription(stripe_sub, account_id, customer):
+            by_item[synced.stripe_subscription_item_id] = synced
 
-    payment_intent_id = _invoice_payment_intent(invoice)
+    payment_intent_id = _invoice_payment_intent(invoice, account_id)
     card_brand, card_last4 = _card_for(payment_intent_id, account_id)
 
     with transaction.atomic():
@@ -537,7 +554,12 @@ def _handle_subscription_event(event_obj, event) -> None:
         logger.warning("Unresolvable customer on subscription %s", stripe_sub.id)
         return
 
-    _sync_subscription(stripe_sub, account_id, customer)
+    # Fetched rather than read off the event, which is a snapshot from when it was sent.
+    # Stripe does not deliver in order, so a late .updated could otherwise put a cancelled
+    # subscription back to active with no later event to correct it.
+    _sync_subscription(
+        _retrieve_subscription(stripe_sub.id, account_id), account_id, customer
+    )
 
 
 def handle_subscription_deleted(event_obj, event) -> None:

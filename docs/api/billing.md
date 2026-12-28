@@ -644,9 +644,9 @@ account, so one seller can't write against another's customers.
 | `checkout.session.async_payment_succeeded` | same as completed. Deduplicated on `cs_`. |
 | `checkout.session.async_payment_failed` | keeps the cart for a retry and clears its stored session id, so the next checkout starts a new session instead of answering "still being processed" |
 | `checkout.session.expired` | release the seat; unlink the session from the cart |
-| `invoice.paid` | `Payment` (`in_`) + `Order` per line, linked to the `Subscription`. This covers first charges, $0 trial invoices and renewals. |
+| `invoice.paid` | `Payment` (`in_`, plus `pi_` fetched from Stripe unless the total is $0) + `Order` per line, linked to the `Subscription`. This covers first charges, $0 trial invoices and renewals. Invoices with no subscription are ignored. |
 | `invoice.payment_failed` | re-sync the subscription (→ `past_due` / `unpaid`). No `Payment`. |
-| `customer.subscription.created` / `.updated` | sync status, period end, trial and `cancel_at_period_end` |
+| `customer.subscription.created` / `.updated` | fetch the subscription from Stripe, then sync status, period end, trial and `cancel_at_period_end` |
 | `customer.subscription.deleted` | mark canceled with `ended_at`. Rows are never deleted. |
 
 **Response**: as for the platform webhook.

@@ -964,8 +964,6 @@ than striking it through — git keeps the history.
 18. **Small things:** draft storefronts sync their catalog to Stripe; platform
     events delivered to the Connect endpoint are recorded with a null account and
     dispatched with `account_id = None` (lookups match nothing, but it is noise);
-    `Customer.default_pm_brand` / `default_pm_last4` are never written (the card
-    lives on `Payment`);
     `accounts/middleware.py` can assign a `None` from `create_clerk_user()` to
     `request.user`, and has a dead `/webhooks/clerk` clause.
 
