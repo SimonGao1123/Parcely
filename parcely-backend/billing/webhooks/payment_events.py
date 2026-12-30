@@ -23,6 +23,7 @@ from datetime import timezone as dt_timezone
 
 import stripe
 from django.db import transaction
+from django.db.models import Case, When
 from django.utils import timezone
 
 from accounts.models import Customer
@@ -30,6 +31,7 @@ from billing.connect_api import _client
 from billing.models import (
     ENDED_SUBSCRIPTION_STATUSES,
     LIVE_SUBSCRIPTION_STATUSES,
+    Address,
     Order,
     Payment,
     Subscription,
@@ -126,10 +128,27 @@ def _cart_for(cart_id, account_id):
     ).first()
 
 
+def _address_for(address_id, customer):
+    """The address the buyer checked out with, or None.
+
+    Scoped to the customer because metadata can be forged by the seller's account. Archived
+    ones count: the buyer may have edited it after checkout began, and this is still where
+    they asked for this purchase to go. Never raises - the buyer has already paid.
+    """
+    if not address_id:
+        return None
+    address = None
+    if str(address_id).isdecimal():
+        address = Address.objects.filter(pk=int(address_id), customer=customer).first()
+    if address is None:
+        logger.error("No address %s for customer %s", address_id, customer.pk)
+    return address
+
+
 # --------------------------------------------------------------------------- subscriptions
 
 
-def _sync_subscription(stripe_sub, account_id, customer):
+def sync_subscription(stripe_sub, account_id, customer):
     """Write Stripe's current state for every item on a subscription.
 
     Absolute rather than a delta, which is what makes it order-independent: whichever of
@@ -149,6 +168,23 @@ def _sync_subscription(stripe_sub, account_id, customer):
         status=SubscriptionStatus.CANCELED, ended_at=timezone.now()
     )
 
+    # Only for rows created below. A second item on a subscription we already know (a plan
+    # swap) ships wherever the buyer last asked, which the metadata from checkout is too
+    # old to say.
+    known = (
+        Subscription.objects.filter(
+            stripe_subscription_id=stripe_sub.id, customer=customer
+        )
+        .select_related("shipping_address")
+        .order_by("-updated_at")
+        .first()
+    )
+    initial_address = (
+        known.shipping_address
+        if known is not None
+        else _address_for(_meta(stripe_sub, "shipping_address_id"), customer)
+    )
+
     synced = []
     for item in items:
         plan = _plan_by_price(item.price.id, account_id) or _plan_by_metadata(
@@ -161,28 +197,32 @@ def _sync_subscription(stripe_sub, account_id, customer):
             continue
 
         status = stripe_sub.status
+        state = {
+            "customer": customer,
+            "plan": plan,
+            "product": plan.product,
+            "stripe_subscription_id": stripe_sub.id,
+            "status": status,
+            "unit_price_cents": item.price.unit_amount or 0,
+            "stripe_price_id": item.price.id,
+            "currency": item.price.currency,
+            "current_period_end": _ts(getattr(item, "current_period_end", None)),
+            "cancel_at_period_end": bool(stripe_sub.cancel_at_period_end),
+            "trial_end": _ts(stripe_sub.trial_end),
+            # clean() rejects ended_at on a status that is not terminal, so this
+            # cannot be copied across unconditionally.
+            "ended_at": (
+                _ts(stripe_sub.ended_at or stripe_sub.canceled_at)
+                if status in ENDED_SUBSCRIPTION_STATUSES
+                else None
+            ),
+        }
         subscription, _ = Subscription.objects.update_or_create(
             stripe_subscription_item_id=item.id,
-            defaults={
-                "customer": customer,
-                "plan": plan,
-                "product": plan.product,
-                "stripe_subscription_id": stripe_sub.id,
-                "status": status,
-                "unit_price_cents": item.price.unit_amount or 0,
-                "stripe_price_id": item.price.id,
-                "currency": item.price.currency,
-                "current_period_end": _ts(getattr(item, "current_period_end", None)),
-                "cancel_at_period_end": bool(stripe_sub.cancel_at_period_end),
-                "trial_end": _ts(stripe_sub.trial_end),
-                # clean() rejects ended_at on a status that is not terminal, so this
-                # cannot be copied across unconditionally.
-                "ended_at": (
-                    _ts(stripe_sub.ended_at or stripe_sub.canceled_at)
-                    if status in ENDED_SUBSCRIPTION_STATUSES
-                    else None
-                ),
-            },
+            defaults=state,
+            # The address is ours, not Stripe's, so it is written once and never synced.
+            # In `defaults`, the next event would undo a change the buyer had made.
+            create_defaults={**state, "shipping_address": initial_address},
         )
         synced.append(subscription)
     return synced
@@ -230,11 +270,16 @@ def _charge_for(payment_intent_id, account_id):
 
 
 def _card_of(charge):
-    """(brand, last4) of the card behind a charge, or (None, None)."""
+    """(brand, last4) of the card behind a charge, or (None, None).
+
+    A charge paid another way has no card to read: for Link, Stripe says only that it was
+    Link. The method's own name stands in for the brand, so a receipt can say how it was
+    paid.
+    """
     details = getattr(charge, "payment_method_details", None) if charge else None
     card = getattr(details, "card", None) if details else None
     if card is None:
-        return None, None
+        return getattr(details, "type", None), None
     return getattr(card, "brand", None), getattr(card, "last4", None)
 
 
@@ -308,6 +353,9 @@ def _fulfil_cart_session(session, account_id):
                 "stripe_payment_intent_id": session.payment_intent,
                 "card_brand": card_brand,
                 "card_last4": card_last4,
+                "shipping_address": _address_for(
+                    _meta(session, "shipping_address_id"), customer
+                ),
             },
         )
         if not created:
@@ -362,10 +410,25 @@ def _fulfil_subscription_session(session, account_id):
     stripe_sub = _retrieve_subscription(session.subscription, account_id)
 
     with transaction.atomic():
-        _sync_subscription(stripe_sub, account_id, customer)
+        sync_subscription(stripe_sub, account_id, customer)
         SubscriptionCheckout.objects.filter(
             stripe_checkout_session_id=session.id
         ).delete()
+
+    # Removed by the seller while on Stripe's page, and paid before the session could be
+    # closed. Read now rather than off `customer`, which was loaded before the Stripe call.
+    # A StripeError propagates so the event is retried.
+    blocked = Customer.objects.filter(pk=customer.pk, blocked_at__isnull=False).exists()
+    if blocked and stripe_sub.status not in ENDED_SUBSCRIPTION_STATUSES:
+        logger.warning(
+            "Blocked customer %s subscribed as %s - cancelling. Any payment needs refunding.",
+            customer.pk, stripe_sub.id,
+        )
+        mark_subscription_ended(
+            _client.v1.subscriptions.cancel(
+                stripe_sub.id, {}, {"stripe_account": account_id}
+            )
+        )
 
 
 def handle_checkout_session_completed(event_obj, event) -> None:
@@ -477,7 +540,7 @@ def handle_invoice_paid(event_obj, event) -> None:
     by_item = {s.stripe_subscription_item_id: s for s in known}
     if item_ids - set(by_item):
         stripe_sub = _retrieve_subscription(subscription_id, account_id)
-        for synced in _sync_subscription(stripe_sub, account_id, customer):
+        for synced in sync_subscription(stripe_sub, account_id, customer):
             by_item[synced.stripe_subscription_item_id] = synced
 
     payment_intent_id = _invoice_payment_intent(invoice, account_id)
@@ -485,6 +548,21 @@ def handle_invoice_paid(event_obj, event) -> None:
     card_brand, card_last4 = _card_of(charge)
 
     with transaction.atomic():
+        # Where the subscription ships right now, which is how a change of address reaches
+        # the next payment. Read here rather than off by_item, which was loaded before the
+        # Stripe calls above. After a plan swap the retired row keeps its old address, so
+        # the live row is preferred whichever of them this invoice's lines name.
+        row = (
+            Subscription.objects.filter(
+                customer=customer, stripe_subscription_id=subscription_id
+            )
+            .select_related("shipping_address")
+            .order_by(
+                Case(When(status__in=LIVE_SUBSCRIPTION_STATUSES, then=0), default=1), "-id"
+            )
+            .first()
+        )
+        shipping_address = row.shipping_address if row else None
         payment, created = Payment.objects.get_or_create(
             stripe_invoice_id=invoice.id,
             defaults={
@@ -494,6 +572,7 @@ def handle_invoice_paid(event_obj, event) -> None:
                 "stripe_payment_intent_id": payment_intent_id,
                 "card_brand": card_brand,
                 "card_last4": card_last4,
+                "shipping_address": shipping_address,
             },
         )
         if not created:
@@ -566,7 +645,7 @@ def handle_invoice_payment_failed(event_obj, event) -> None:
     # The invoice carries the failure, not the resulting status - only the subscription
     # knows whether Stripe moved to past_due or gave up entirely.
     stripe_sub = _retrieve_subscription(subscription_id, account_id)
-    _sync_subscription(stripe_sub, account_id, customer)
+    sync_subscription(stripe_sub, account_id, customer)
 
 
 # --------------------------------------------------------------------------- subscription lifecycle
@@ -586,7 +665,7 @@ def _handle_subscription_event(event_obj, event) -> None:
     # Fetched rather than read off the event, which is a snapshot from when it was sent.
     # Stripe does not deliver in order, so a late .updated could otherwise put a cancelled
     # subscription back to active with no later event to correct it.
-    _sync_subscription(
+    sync_subscription(
         _retrieve_subscription(stripe_sub.id, account_id), account_id, customer
     )
 

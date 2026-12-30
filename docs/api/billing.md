@@ -47,10 +47,14 @@ to the account's address.
   "card_brand": "visa",
   "card_last4": "4242",
   "kind": "one_time",
-  "storefront": {"title": "Coffee Co", "slug": "coffee-co"},
+  "storefront": {"title": "Coffee Co", "slug": "coffee-co", "shipping_countries": ["CA", "US"]},
   "orders": [
     {"id": 90, "plan_name_snapshot": "Ethiopia Natural — 250g", "quantity": 2, "unit_price_cents": 1500}
-  ]
+  ],
+  "shipping_address": {
+    "id": 5, "name": "Ann Buyer", "line1": "1 Main St", "line2": "", "city": "Portland",
+    "state": "OR", "postal_code": "97201", "country": "US", "phone": ""
+  }
 }
 ```
 
@@ -58,7 +62,11 @@ to the account's address.
   charge or a renewal).
 - Names and prices on `orders` are **snapshots** from purchase time.
 - `storefront` comes from the first line, and is `null` if no line could be resolved.
-- `card_*` is `null` for $0 trial invoices.
+- `card_*` is `null` for $0 trial invoices. Paid without a card, `card_brand` is Stripe's
+  name for the method (such as `"link"`) and `card_last4` is `null`, because Stripe doesn't
+  share the card behind it.
+- `shipping_address` is where these orders ship. It never changes after the payment is
+  written, even if the buyer edits or removes the address. `null` if the store didn't ship.
 
 ### Subscription
 
@@ -77,11 +85,21 @@ to the account's address.
   "cancel_at_period_end": false,
   "ended_at": null,
   "created_at": "…",
-  "storefront": {"title": "Coffee Co", "slug": "coffee-co"},
+  "storefront": {"title": "Coffee Co", "slug": "coffee-co", "shipping_countries": ["CA", "US"]},
   "card_brand": "visa",
-  "card_last4": "4242"
+  "card_last4": "4242",
+  "shipping_address": { …as above… }
 }
 ```
+
+`shipping_address` is where the **next** payment ships, and the buyer can
+[change it](#change-a-subscriptions-address). `null` if they subscribed before the store
+shipped.
+
+`storefront.shipping_countries` is where the store ships **now**. If the address's country
+isn't in it, the seller has dropped that country since: renewals still ship there, and the
+buyer and seller are both shown a warning. Nothing is shown if the store no longer ships at
+all.
 
 `status` is copied verbatim from Stripe: `active`, `trialing`, `past_due`, `unpaid` (these
 four count as **live**), `canceled`, `incomplete`, `incomplete_expired`, `paused`. The card
@@ -208,14 +226,18 @@ or draft storefront.
 |---|---|
 | **URL** | `GET /storefronts/{slug}/checkout/plans/{plan_id}/` |
 | **Auth** | Public |
-| **Headers** | none |
+| **Headers** | `X-Buyer-Session` (optional, for `trial`) |
 | **View** | `billing/views/checkout.py` `CheckoutPlanAPIView` |
 | **Called from** | `lib/api/checkout/getCheckoutPlan.ts` (404 → `notFound()`) ← `/{slug}/subscribe/{planId}`, reached from the Subscribe button (`subscribeButton.tsx`) in a product block |
 
 What it does: the plan a Subscribe button points at, with its product, so the subscribe
 page can render before any verification.
 
-**Response**: `200 {"plan_id": 9, "product": { …ProductSummary, including all its plans and spots_left… }}`
+**Response**: `200 {"plan_id": 9, "trial": {"days": 7, "ends_at": null}, "product": { …ProductSummary, including all its plans and spots_left… }}`
+
+`trial` is what **this buyer** gets, where the plan's own `trial_period_days` is what it
+advertises. `days` for a first trial, `ends_at` for the rest of an earlier one, both `null`
+for none. Without a token it assumes a first trial.
 
 **Errors**: `404` unless the storefront is published, the plan is in it, and the product is
 active and a subscription.
@@ -238,6 +260,7 @@ What it does: the last call before Stripe for a cart purchase.
 2. Finds the cart (`find_cart`, which may claim or merge) and checks every line has a
    Stripe price. The cart row stays locked until the response, so a double click waits
    and then resumes the session the first click made.
+   If the storefront ships, `address_id` must pass the [address check](#address-check).
 3. Creates the Stripe Customer for this buyer if needed (`cus_` is created lazily, here).
 4. If the cart already has a session (`Cart.stripe_checkout_session_id`), retrieves it
    from Stripe (`billing/stripe_checkout.py` `cart_session`):
@@ -251,8 +274,8 @@ What it does: the last call before Stripe for a cart purchase.
    | complete, but no Payment yet | **409**: the buyer just paid and the cart is about to empty |
 
    "Same contents" compares a fingerprint of plan, Stripe price and quantity per line,
-   stored in the session's `metadata.cart_fingerprint`. So a price edit also counts as
-   changed.
+   plus the shipping address, stored in the session's `metadata.cart_fingerprint`. So a
+   price edit or a different address also counts as changed.
 5. Otherwise creates a `mode: "payment"` Checkout Session on the seller's account, with
    `receipt_email` set so Stripe emails the buyer a receipt (live mode only). No
    idempotency key of ours; the SDK adds its own for network retries.
@@ -262,7 +285,8 @@ What it does: the last call before Stripe for a cart purchase.
 and `cancel_url` is `{FRONTEND_URL}/{slug}/cart`. The webhook later records the payment
 and empties the cart.
 
-**Request**: no body.
+**Request**: `{"address_id": 5}`. Required if the storefront ships, ignored otherwise. Only
+the id goes to Stripe, as `metadata.shipping_address_id`.
 
 **Response**: `200 {"url": "https://checkout.stripe.com/c/pay/cs_…", "session_id": "cs_…"}`
 
@@ -272,6 +296,7 @@ and empties the cart.
 |---|---|---|
 | 404 | `{"cart": "No cart to check out."}` | no cart here for this browser |
 | 400 | `{"cart": "Your cart is empty."}` | |
+| 400 | `{"detail": "Choose a shipping address."}` and others | the [address check](#address-check) |
 | 409 | `{"cart": "Some items are not available for purchase right now."}` | a plan has no Stripe price (never synced) |
 | 409 | `{"cart": "Your payment for this cart is still being processed."}` | the cart's session was paid and the webhook hasn't recorded it yet, usually for a few seconds. For a delayed payment method, until it settles or fails. |
 | 502 | `{"detail": "Could not start checkout, try again."}` | Stripe error, including the buyer paying a stale session in another tab at the moment it was being expired. A retry then gets the 409 above. |
@@ -305,16 +330,20 @@ What it does: buys one subscription plan directly. It never uses the cart.
 1. Runs the [buyer checks](#buyer-checks), then validates the plan.
 2. Refuses if the buyer already has a live subscription to this product.
 3. **Holds a capacity seat** (`billing/capacity.py`) for 30 minutes. A retry by the same
-   buyer reuses their hold.
+   buyer reuses their hold. If they picked a **different address**, the open session is
+   expired at Stripe first and the hold restarts for 30 minutes with the new one.
 4. Creates the Stripe Customer if needed, then a `mode: "subscription"` Checkout Session.
-   The session expires when the hold does, and carries `trial_period_days` if the plan has
-   one. While the session is open, a retry gets the same session back.
+   The session expires when the hold does, and carries a trial if the plan has
+   one: the full `trial_period_days` the first time, or the original end date if they
+   cancelled an earlier trial of this product with over 48 hours left (Stripe's minimum).
+   After that there is none, so resubscribing can't restart it (`billing/trials.py`). While the session is open, a retry gets the same session back.
 
 `cancel_url` is `{FRONTEND_URL}/{slug}/subscribe/{plan_id}`. The webhook writes the
 Subscription and releases the hold in the same transaction; an expired session releases it
 too.
 
-**Request**: `{"plan_id": 9}`
+**Request**: `{"plan_id": 9, "address_id": 5}`. `address_id` is required if the storefront
+ships, ignored otherwise.
 
 **Response**: `200 {"url": "https://checkout.stripe.com/…", "session_id": "cs_…"}`
 
@@ -328,8 +357,12 @@ too.
 | 400 | `{"plan_id": "This is a one-time product - add it to the cart instead."}` | |
 | 409 | `{"plan_id": "This plan is not available for purchase right now."}` | no Stripe price |
 | 409 | `{"plan_id": "You are already subscribed to House Blend."}` | live subscription to this product |
+| 409 | `{"detail": "Your House Blend subscription hasn't ended yet. …", "code": "resume"}` | cancelled but still running. The frontend sends the buyer to `/{slug}/purchases/subscriptions` to resume it. |
+| 400 | `{"detail": "Choose a shipping address."}` and others | the [address check](#address-check) |
+| 409 | `{"detail": "Your payment for this subscription is still being processed."}` | they changed address, but had already paid with the old one |
+| 409 | `{"detail": "This checkout is already open in another tab. Try again."}` | two checkouts at once (a double click, or two addresses); only one session stays payable |
 | 400 | `{"plan_id": "No spots left for House Blend."}` | capacity full |
-| 502 | `{"detail": "Could not start checkout, try again."}` | Stripe error; the hold is released |
+| 502 | `{"detail": "Could not start checkout, try again."}` | Stripe error. The hold is released, unless an earlier session on it can still be paid. |
 
 **Example**
 
@@ -353,6 +386,18 @@ this order:
 | 403 | `{"detail": "You can't purchase from this store."}` | the seller removed or blocked this buyer |
 | 403 | `{"detail": "You can't purchase from your own store."}` | the buyer is the storefront owner (by linked account or by email) |
 | 409 | `{"detail": "This store cannot accept payments yet."}` | the seller can't sell (onboarding incomplete, or restricted) |
+
+### Address check
+
+`billing/addresses.py` `address_for_storefront`, shared by both payment endpoints and
+[Change a subscription's address](#change-a-subscriptions-address). All are 400 with a
+`detail`:
+
+| Message | When |
+|---|---|
+| `Choose a shipping address.` | missing or malformed id |
+| `That address is no longer available. Choose another.` | not this customer's, or edited or removed since |
+| `This store doesn't ship to that country.` | not in the storefront's `shipping_countries` |
 
 ---
 
@@ -492,6 +537,118 @@ share the same `Customer` row but are filtered out.
 
 ---
 
+## Change a subscription's address
+
+| | |
+|---|---|
+| **URL** | `PATCH /storefronts/{slug}/purchases/subscriptions/{id}/address/` |
+| **Auth** | Public, but needs a signed-in user **or** a purchases token. A checkout token is refused. |
+| **Headers** | `Authorization`, or `X-Purchases-Session` |
+| **View** | `billing/views/purchases.py` `SubscriptionAddressAPIView` |
+| **Called from** | `lib/api/addresses/addressActions.ts` `changeSubscriptionAddress` ← `app/(storefront)/_components/addresses/subscriptionAddress.tsx` (`/{slug}/purchases/subscriptions`) |
+
+What it does: moves a live subscription to another saved address, starting with its next
+payment. Past payments keep theirs. **Nothing else moves a subscription**: not editing the
+address, and not Stripe events. Stripe isn't called. There is no equivalent for a one-time
+purchase.
+
+**Request**: `{"address_id": 6}`
+
+**Response**: `200` [Subscription](#subscription).
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 400 | `{"detail": …}` | the [address check](#address-check), or `This store doesn't ship.` |
+| 401 | `{"detail": "Verify your email to change this."}` | signed out without a valid purchases token |
+| 404 | | not this buyer's subscription, or not at this storefront |
+| 409 | `{"detail": "This subscription has ended."}` | not live |
+
+---
+
+## Cancel or resume a subscription
+
+| | |
+|---|---|
+| **URL** | `POST /billing/purchases/subscriptions/{id}/cancel/` and `…/resume/`, any store<br>`POST /storefronts/{slug}/purchases/subscriptions/{id}/cancel/` and `…/resume/`, one store |
+| **Auth** | The first pair: signed in. The second: signed in **or** a purchases token. A checkout token is refused. |
+| **Headers** | `Authorization`, or `X-Purchases-Session` |
+| **View** | `billing/views/purchases.py` `MySubscriptionActionAPIView`, `StoreSubscriptionActionAPIView`; the Stripe calls are in `billing/subscription_actions.py` |
+| **Called from** | `lib/api/purchases/subscriptionActions.ts` ← `components/purchases/subscriptionActions.tsx` (`/purchases/subscriptions` and `/{slug}/purchases/subscriptions`) |
+
+**Cancel** stops an `active` or `trialing` subscription from renewing. It stays live, with
+`cancel_at_period_end: true`, until the paid period or trial ends. Then
+`customer.subscription.deleted` marks it `canceled`. A `past_due` or `unpaid` one ends
+immediately, because there is no paid time left.
+
+**Resume** undoes a cancel before it takes effect. It is the same subscription with the same
+dates and trial, so nothing is charged until it next renews. Once a subscription has ended
+it can't be resumed. Buying again makes a new one, on a new row.
+
+The first pair also works for a store that has gone back to draft. The second doesn't.
+
+**Request**: no body. **Response**: `200` [Subscription](#subscription).
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 401 | `{"detail": "Verify your email to change this."}` | store URL, signed out without a valid purchases token |
+| 403 | `{"detail": "You can't purchase from this store."}` | resume only: the seller has blocked this buyer |
+| 404 | | not this buyer's subscription, or not at this storefront |
+| 409 | `{"detail": "This subscription has ended."}` | already over at Stripe; our row is updated to match |
+| 502 | `{"detail": "Could not reach the payment provider. Try again."}` | Stripe error, nothing changed |
+
+---
+
+## Shipping addresses
+
+| | |
+|---|---|
+| **URL** | `GET`, `POST /storefronts/{slug}/addresses/` · `PATCH`, `DELETE /storefronts/{slug}/addresses/{id}/` · `POST /storefronts/{slug}/addresses/{id}/default/` |
+| **Auth** | Public, but needs a signed-in user, a checkout token **or** a purchases token |
+| **Headers** | `Authorization`, `X-Buyer-Session` or `X-Purchases-Session` |
+| **View** | `billing/views/addresses.py`; the writes are in `billing/addresses.py` |
+| **Called from** | `lib/api/addresses/` ← `app/(storefront)/_components/addresses/addressBook.tsx`, on the cart and subscribe pages and at `/{slug}/purchases/addresses` |
+
+What it does: the buyer's address book **with this seller**, shared by all the seller's
+storefronts.
+
+- **An address never changes once saved.** `PATCH` takes the whole address, archives the
+  old row and returns a new one **with a new id**. `DELETE` archives. Payments and
+  subscriptions pointing at the old row keep it.
+- **Always exactly one default** while there are any. The first is made the default,
+  an edited default passes it on, and removing it promotes the newest one left.
+- **The country isn't checked against the storefront here**, because the seller's other
+  storefronts may ship there. It's checked on use, by the [address check](#address-check).
+- The form is Stripe's Address Element, but validation runs again here
+  (`billing/address_rules.py`). US and CA need a city, a known state or province and a
+  valid postal code. Other countries need only a name, street and country. Nothing checks
+  that an address exists.
+
+**Request** (`POST`, `PATCH`): `name`, `line1`, `country` required; `line2`, `city`, `state`,
+`postal_code`, `phone`, `is_default` optional.
+
+**Response**: `200` (`201` for `POST` to the list, `204` for `DELETE`). The list isn't
+paginated and puts the default first.
+
+```json
+{"id": 5, "name": "Ann Buyer", "line1": "1 Main St", "line2": "", "city": "Portland",
+ "state": "OR", "postal_code": "97201", "country": "US", "phone": "", "is_default": true}
+```
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 400 | `{"postal_code": ["Enter a valid ZIP code."]}` | per field |
+| 401 | `{"detail": "Verify your email to use your addresses."}` | no usable token, or a signed-in user who has never checked out with this seller |
+| 403 | `{"detail": "You can't purchase from this store."}` | blocked by the seller |
+| 404 | `{"detail": "That address is no longer available."}` | someone else's, or already archived |
+
+---
+
 ## Seller: orders
 
 | | |
@@ -547,6 +704,26 @@ with per-store totals. Paginated.
 
 ---
 
+## Cancel one subscription as the seller
+
+| | |
+|---|---|
+| **URL** | `POST /storefronts/{slug}/dashboard/subscriptions/{id}/cancel/` |
+| **Auth** | Owner, and the subscription must be at this storefront |
+| **Headers** | `Authorization` |
+| **View** | `billing/views/dashboard.py` `CancelSubscriptionAPIView` |
+| **Called from** | `lib/api/dashboard/customerActions.ts` `cancelSubscription` ← `components/purchases/subscriptionActions.tsx` in `storeOrdersView.tsx` |
+
+What it does: the same [cancel](#cancel-or-resume-a-subscription) the buyer has, at the end
+of the paid period. The buyer isn't blocked, their other subscriptions are untouched, and
+they can resume or buy again. Sellers have no resume.
+
+**Request**: no body. **Response**: `200` the subscription with its `customer`.
+
+**Errors**: `404`, `409` and `502` as for the buyer's cancel.
+
+---
+
 ## Remove a customer
 
 | | |
@@ -558,9 +735,13 @@ with per-store totals. Paginated.
 | **Called from** | `lib/api/dashboard/customerActions.ts` `removeCustomer` ← `app/(storefront)/_components/editor/orders/customerActions.tsx` |
 
 What it does: blocks the buyer from checking out at **any** of the seller's storefronts,
-then cancels every live subscription they have with the seller on Stripe, immediately and
-not at period end. Nothing is deleted. Running it again finishes any cancellations that
-failed. This is currently the only way any subscription gets cancelled.
+closes every Stripe checkout they have open with the seller, then cancels every subscription
+that hasn't ended, immediately and not at period end. Nothing is deleted or refunded.
+Running it again finishes whatever failed.
+
+A buyer who pays for a subscription at that same moment has it cancelled by
+`checkout.session.completed`. The payment stands, for the seller to refund in Stripe. So does
+a cart paid at that moment.
 
 **Request**: no body.
 
@@ -572,7 +753,7 @@ the buyer has nothing at this storefront.
 | Status | Body | When |
 |---|---|---|
 | 404 | | not your storefront or customer |
-| 502 | `{"detail": "Blocked, but 1 subscription(s) could not be cancelled. Try again."}` | some Stripe cancels failed; the block stands |
+| 502 | `{"detail": "Blocked, but some subscriptions or open checkouts could not be cancelled. Try again."}` | some Stripe calls failed; the block stands |
 
 ---
 
@@ -641,13 +822,13 @@ account, so one seller can't write against another's customers.
 
 | Event | Effect |
 |---|---|
-| `checkout.session.completed` | payment mode: `Payment` + one `Order` per line, cart emptied. Subscription mode: sync the `Subscription`, release the seat. Skipped while the payment is still pending. |
+| `checkout.session.completed` | payment mode: `Payment` with the address from `metadata.shipping_address_id` + one `Order` per line, cart emptied. Subscription mode: sync the `Subscription`, release the seat, and cancel it if the seller has blocked the buyer. Skipped while the payment is still pending. |
 | `checkout.session.async_payment_succeeded` | same as completed. Deduplicated on `cs_`. |
 | `checkout.session.async_payment_failed` | keeps the cart for a retry and clears its stored session id, so the next checkout starts a new session instead of answering "still being processed" |
 | `checkout.session.expired` | release the seat; unlink the session from the cart |
-| `invoice.paid` | `Payment` (`in_`, plus `pi_` fetched from Stripe unless the total is $0) + `Order` per line, linked to the `Subscription`. This covers first charges, $0 trial invoices and renewals. Invoices with no subscription are ignored. Then sets `receipt_email` on the charge so Stripe emails a receipt (live mode only; none for $0). |
+| `invoice.paid` | `Payment` (`in_`, plus `pi_` fetched from Stripe unless the total is $0) + `Order` per line, linked to the `Subscription`. The `Payment` copies the subscription's current address. This covers first charges, $0 trial invoices and renewals. Invoices with no subscription are ignored. Then sets `receipt_email` on the charge so Stripe emails a receipt (live mode only; none for $0). |
 | `invoice.payment_failed` | re-sync the subscription (→ `past_due` / `unpaid`). No `Payment`. |
-| `customer.subscription.created` / `.updated` | fetch the subscription from Stripe, then sync status, period end, trial and `cancel_at_period_end` |
+| `customer.subscription.created` / `.updated` | fetch the subscription from Stripe, then sync status, period end, trial and `cancel_at_period_end`. The address is set from metadata when the row is first written and never synced after. |
 | `customer.subscription.deleted` | mark canceled with `ended_at`. Rows are never deleted. |
 
 **Response**: as for the platform webhook.

@@ -4,17 +4,17 @@ from accounts.models import Customer
 
 # Proves "this browser verified this email at this seller". Deliberately not a
 # table: the only power it grants is creating a Checkout Session for its own
-# Customer, and the card is entered on Stripe's hosted page, so a stolen token
+# Customer and editing that Customer's saved addresses, and the card is entered on Stripe's hosted page, so a stolen token
 # buys *for* the victim rather than from them. Managing purchases - cancelling a
-# subscription, swapping a card - is a real privilege and must demand a fresh
-# code instead of accepting this.
+# subscription, swapping a card - is a real privilege and must never accept this.
 BUYER_SESSION_SALT = "accounts.buyer_session"
 BUYER_SESSION_MAX_AGE = 60 * 60
 BUYER_SESSION_HEADER = "X-Buyer-Session"
 
-# The purchases scope reads a buyer's own history at one seller and nothing else.
-# Read only: cancelling or swapping a card from the buyer side still needs a fresh
-# code. It is the same OTP, signed under a different salt rather than tagged in the
+# The purchases scope reads a buyer's own history at one seller, manages their saved
+# addresses there, and cancels, resumes or changes where a live subscription ships. The
+# checkout token can do none of that to a subscription. Swapping a card from the buyer side
+# would still need a fresh code. It is the same OTP, signed under a different salt rather than tagged in the
 # payload, so a forgotten scope check fails the signature instead of letting a
 # checkout token read history or a history token check out.
 CHECKOUT_SCOPE = "checkout"

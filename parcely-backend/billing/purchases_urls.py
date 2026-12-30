@@ -1,15 +1,48 @@
 """Storefront-scoped routes, mounted under storefronts/<storefront_slug>/.
 
 purchases/ is the buyer's view of this one seller; dashboard/ is the seller's view of
-this one storefront. Both nest here because both only mean anything inside a store.
+this one storefront; addresses/ is the buyer's address book with its seller. All nest here because both only mean anything inside a store.
 """
 
 from django.urls import path
 
+from billing import subscription_actions
 from billing.views import dashboard
-from billing.views.purchases import StorePaymentsAPIView, StoreSubscriptionsAPIView
+from billing.views.addresses import (
+    AddressDetailAPIView,
+    AddressListCreateAPIView,
+    DefaultAddressAPIView,
+)
+from billing.views.purchases import (
+    StorePaymentsAPIView,
+    StoreSubscriptionActionAPIView,
+    StoreSubscriptionsAPIView,
+    SubscriptionAddressAPIView,
+)
 
 urlpatterns = [
+    path('addresses/', AddressListCreateAPIView.as_view(), name='addresses'),
+    path('addresses/<int:address_id>/', AddressDetailAPIView.as_view(), name='address'),
+    path(
+        'addresses/<int:address_id>/default/',
+        DefaultAddressAPIView.as_view(),
+        name='address-default',
+    ),
+    path(
+        'purchases/subscriptions/<int:subscription_id>/address/',
+        SubscriptionAddressAPIView.as_view(),
+        name='store-subscription-address',
+    ),
+    path(
+        'purchases/subscriptions/<int:subscription_id>/cancel/',
+        StoreSubscriptionActionAPIView.as_view(act=subscription_actions.cancel),
+        name='store-subscription-cancel',
+    ),
+    path(
+        'purchases/subscriptions/<int:subscription_id>/resume/',
+        StoreSubscriptionActionAPIView.as_view(act=subscription_actions.resume),
+        name='store-subscription-resume',
+    ),
     path('purchases/orders/', StorePaymentsAPIView.as_view(), name='store-purchases-orders'),
     path(
         'purchases/subscriptions/',
@@ -21,6 +54,11 @@ urlpatterns = [
         'dashboard/subscriptions/',
         dashboard.StoreSubscriptionsAPIView.as_view(),
         name='dashboard-subscriptions',
+    ),
+    path(
+        'dashboard/subscriptions/<int:subscription_id>/cancel/',
+        dashboard.CancelSubscriptionAPIView.as_view(),
+        name='dashboard-subscription-cancel',
     ),
     path(
         'dashboard/customers/',

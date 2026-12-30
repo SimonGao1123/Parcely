@@ -4,13 +4,16 @@ seller's dashboard. Nothing here writes: every row is the webhook's to create.
 
 from rest_framework import serializers
 
-from billing.models import Order, Payment, Subscription
+from billing.address_rules import ADDRESS_FIELDS
+from billing.models import Address, Order, Payment, Subscription
 from s3.serializers import BlobSerializer
 
 
 class _StorefrontRefSerializer(serializers.Serializer):
     title = serializers.CharField()
     slug = serializers.CharField()
+    # Lets a list spanning stores flag a subscription shipping where its store no longer does.
+    shipping_countries = serializers.ListField(child=serializers.CharField())
 
 
 class PurchasedStorefrontSerializer(serializers.Serializer):
@@ -19,6 +22,27 @@ class PurchasedStorefrontSerializer(serializers.Serializer):
     title = serializers.CharField()
     slug = serializers.CharField()
     logo_image = BlobSerializer(allow_null=True)
+
+
+class ShippingAddressSerializer(serializers.ModelSerializer):
+    """Where one payment or subscription ships."""
+
+    class Meta:
+        model = Address
+        fields = ["id", *ADDRESS_FIELDS]
+        read_only_fields = fields
+
+
+class AddressSerializer(serializers.ModelSerializer):
+    """An entry in the buyer's address book. The one shape here that is also written.
+
+    Checks lengths and presence only; Address.clean applies the per-country rules.
+    """
+
+    class Meta:
+        model = Address
+        fields = ["id", *ADDRESS_FIELDS, "is_default"]
+        read_only_fields = ["id"]
 
 
 class _CustomerRefSerializer(serializers.Serializer):
@@ -39,12 +63,13 @@ class PaymentSerializer(serializers.ModelSerializer):
     kind = serializers.SerializerMethodField()
     storefront = serializers.SerializerMethodField()
     orders = OrderLineSerializer(many=True, read_only=True)
+    shipping_address = ShippingAddressSerializer(read_only=True)
 
     class Meta:
         model = Payment
         fields = [
             "id", "created_at", "amount_cents", "currency", "card_brand", "card_last4",
-            "kind", "storefront", "orders",
+            "kind", "storefront", "orders", "shipping_address",
         ]
         read_only_fields = fields
 
@@ -68,13 +93,14 @@ class SubscriptionSerializer(serializers.ModelSerializer):
     storefront = serializers.SerializerMethodField()
     card_brand = serializers.SerializerMethodField()
     card_last4 = serializers.SerializerMethodField()
+    shipping_address = ShippingAddressSerializer(read_only=True)
 
     class Meta:
         model = Subscription
         fields = [
             "id", "status", "product_name", "plan", "unit_price_cents", "currency",
             "current_period_end", "trial_end", "cancel_at_period_end", "ended_at",
-            "created_at", "storefront", "card_brand", "card_last4",
+            "created_at", "storefront", "card_brand", "card_last4", "shipping_address",
         ]
         read_only_fields = fields
 

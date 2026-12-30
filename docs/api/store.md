@@ -37,6 +37,7 @@ in a [Cart](cart.md#cart).
   "style": {"background_color": "#ffffff", "font_family": "Inter", "font_scale": 1.0,
             "font_color": "#000000", "line_spacing": 1.5},
   "currency": "usd",
+  "shipping_countries": ["CA", "US"],
   "logo_image": { …Blob… },
   "banner_image": null,
   "owner": { …PublicOwner… },
@@ -50,12 +51,13 @@ in a [Cart](cart.md#cart).
 |---|---|
 | `theme` | `minimalist` (default), `professional`, `artist`, `contemporary`, `timeless` |
 | `currency` | read-only. The owner's [`Me.currency`](accounts.md#me) (`usd`, `eur` or `cad`), shared by every storefront they own. Every product is priced in it. |
+| `shipping_countries` | ISO alpha-2 codes this storefront ships to, stored sorted and uppercase. Empty (the default) means it doesn't ship, and checkout asks for no address. An unknown code is a 400. Removing a country leaves existing subscriptions alone; it only stops new checkouts and address changes. |
 | `style` | all five keys required. Colors are hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`). `font_family` is one of `Inter`, `Roboto`, `Playfair Display`, `Roboto Mono`. `font_scale` and `line_spacing` are 0.5–3.0. |
 | `logo_image`, `banner_image` | a [Blob](s3.md#blob) or `null` |
 | `owner` | [PublicOwner](accounts.md#publicowner) |
 | `homepage` | a [PageSummary](#pagesummary). Created automatically with the storefront, titled "Home". |
 
-Writable fields: `title`, `description`, `theme`, `style`, `is_draft`,
+Writable fields: `title`, `description`, `theme`, `style`, `is_draft`, `shipping_countries`,
 `logo_image_id`, `banner_image_id`, `homepage_id`. The `*_id` fields are write-only and
 accept `null`.
 

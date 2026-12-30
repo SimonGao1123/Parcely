@@ -15,12 +15,17 @@ those rows belong to the webhook handlers.
 """
 
 import hashlib
+import logging
 
 import stripe
 from django.conf import settings
 
+from accounts.models import Customer
 from billing.connect_api import _client
 from billing.models import Payment
+from billing.trials import trial_for
+
+logger = logging.getLogger(__name__)
 
 
 def _account_id(storefront) -> str:
@@ -52,6 +57,10 @@ def ensure_stripe_customer(customer, storefront) -> str:
     return stripe_customer.id
 
 
+class BuyerBlocked(Exception):
+    """The seller removed this buyer while their session was being created."""
+
+
 def _create(*, customer, storefront, params, idempotency_key=None):
     """Fill in the parts both kinds of session share and make the call.
 
@@ -74,25 +83,47 @@ def _create(*, customer, storefront, params, idempotency_key=None):
         **params,
     }
 
-    return _client.v1.checkout.sessions.create(params, options)
+    session = _client.v1.checkout.sessions.create(params, options)
+
+    # The view checked this before the call. Removing a buyer blocks them and then closes
+    # their open sessions, so one created in between is either seen there or caught here.
+    if Customer.objects.filter(pk=customer.pk, blocked_at__isnull=False).exists():
+        try:
+            expire_session(session.id, storefront)
+        except stripe.StripeError:
+            logger.warning("Could not expire %s for a blocked customer", session.id)
+        raise BuyerBlocked()
+    return session
 
 
-class CartSessionPending(Exception):
-    """The cart's last session was paid and the webhook has not recorded it yet.
+class SessionPending(Exception):
+    """The last session was paid and the webhook has not recorded it yet.
 
-    Starting another session now would let the buyer pay twice for the same items, so
-    the view refuses until fulfilment clears the cart.
+    Starting another session now would let the buyer pay twice for the same thing, so
+    the view refuses until fulfilment catches up.
     """
 
 
-def _cart_fingerprint(items) -> str:
+def _address_metadata(address) -> dict:
+    """Only the id: the webhook looks the row up, and the address stays out of Stripe.
+
+    Address rows never change or disappear, so it still means the same place by the time
+    the buyer pays.
+    """
+    return {"shipping_address_id": str(address.pk)} if address else {}
+
+
+def _cart_fingerprint(items, address=None) -> str:
     # The price id is in here, not just the plan, so a price edit makes the open session
     # stale: it would charge the old amount for a plan that now costs something else.
     text = ";".join(f"{i.plan_id}:{i.plan.stripe_price_id}x{i.quantity}" for i in items)
+    # The session carries the address in its metadata, so a new address needs a new session.
+    if address is not None:
+        text += f"|address:{address.pk}"
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
-def cart_session(*, customer, cart, items, storefront):
+def cart_session(*, customer, cart, items, storefront, address=None):
     """The session to send the buyer to: the cart's open one if it still describes this
     purchase, otherwise a new one.
 
@@ -101,7 +132,7 @@ def cart_session(*, customer, cart, items, storefront):
     key also replayed a completed session to a buyer purchasing the same items again,
     and refused outright when a different buyer or a new price reused it.
     """
-    fingerprint = _cart_fingerprint(items)
+    fingerprint = _cart_fingerprint(items, address)
     if cart.stripe_checkout_session_id:
         existing = _resumable_cart_session(
             cart.stripe_checkout_session_id,
@@ -113,7 +144,7 @@ def cart_session(*, customer, cart, items, storefront):
             return existing
     return _create_cart_session(
         customer=customer, cart=cart, items=items, storefront=storefront,
-        fingerprint=fingerprint,
+        fingerprint=fingerprint, address=address,
     )
 
 
@@ -147,13 +178,13 @@ def _resumable_cart_session(session_id, *, stripe_customer_id, fingerprint, stor
     if session.status == "complete" and not Payment.objects.filter(
         stripe_checkout_session_id=session_id
     ).exists():
-        raise CartSessionPending()
+        raise SessionPending()
 
     # Expired, or complete and already fulfilled.
     return None
 
 
-def _create_cart_session(*, customer, cart, items, storefront, fingerprint):
+def _create_cart_session(*, customer, cart, items, storefront, fingerprint, address):
     """A one-time purchase of everything in the cart.
 
     Always payment mode: the cart refuses subscription plans, so no line here can be
@@ -184,9 +215,63 @@ def _create_cart_session(*, customer, cart, items, storefront, fingerprint):
                 # Read back by _resumable_cart_session to tell whether this session still
                 # matches the cart, without listing its line items.
                 "cart_fingerprint": fingerprint,
+                **_address_metadata(address),
             },
         },
     )
+
+
+def expire_session(session_id, storefront) -> None:
+    _client.v1.checkout.sessions.expire(
+        session_id, {}, {"stripe_account": _account_id(storefront)}
+    )
+
+
+def expire_open_sessions(customer, account_id) -> list[str]:
+    """Close every checkout this buyer has open with the seller. Returns any left open.
+
+    Asked of Stripe rather than our tables: a guest's cart is not linked to a Customer, and
+    this way it covers every storefront the seller owns. checkout.session.expired then frees
+    the reservation or cart each one held. A StripeError from the listing propagates.
+    """
+    if not customer.stripe_customer_id:
+        return []
+    options = {"stripe_account": account_id}
+    sessions = _client.v1.checkout.sessions
+    # Read in full first, because expiring one takes it out of the list being paged.
+    open_sessions = list(
+        sessions.list(
+            {"customer": customer.stripe_customer_id, "status": "open", "limit": 100}, options
+        ).auto_paging_iter()
+    )
+    still_open = []
+    for session in open_sessions:
+        try:
+            try:
+                sessions.expire(session.id, {}, options)
+            except stripe.InvalidRequestError:
+                # Usually paid or lapsed a moment ago, which leaves nothing to close.
+                if sessions.retrieve(session.id, {}, options).status == "open":
+                    raise
+        except stripe.StripeError:
+            logger.warning("Could not expire session %s", session.id)
+            still_open.append(session.id)
+    return still_open
+
+
+def retire_session(session_id, storefront) -> None:
+    """Make sure a session can no longer be paid, so another can replace it.
+
+    Raises SessionPending if the buyer has already completed it. A StripeError propagates:
+    unless Stripe confirms the old session is closed, a second one must not be opened.
+    """
+    session = _client.v1.checkout.sessions.retrieve(
+        session_id, {}, {"stripe_account": _account_id(storefront)}
+    )
+    if session.status == "complete":
+        raise SessionPending()
+    if session.status == "open":
+        expire_session(session_id, storefront)
 
 
 def create_subscription_session(*, customer, plan, storefront, reservation):
@@ -202,13 +287,12 @@ def create_subscription_session(*, customer, plan, storefront, reservation):
         "product_id": str(plan.product_id),
         "storefront_id": str(storefront.id),
         "reservation_id": str(reservation.id),
+        **_address_metadata(reservation.shipping_address),
     }
 
-    subscription_data = {"metadata": metadata}
-    if plan.trial_period_days:
-        # Per-item trials do not exist; this applies to the whole subscription. With one
-        # plan per session there is nothing left for it to disagree with.
-        subscription_data["trial_period_days"] = plan.trial_period_days
+    # Per-item trials do not exist; this applies to the whole subscription. With one plan
+    # per session there is nothing left for it to disagree with.
+    subscription_data = {"metadata": metadata, **trial_for(customer, plan)}
 
     return _create(
         customer=customer,
@@ -231,6 +315,10 @@ def create_subscription_session(*, customer, plan, storefront, reservation):
         },
         # The deadline is in the key, not merely in the parameters: a lapsed reservation
         # that was reused gets a fresh key, so Stripe mints a new session rather than
-        # handing back the expired one it made half an hour ago.
-        idempotency_key=f"sub-{reservation.id}-{int(reservation.expires_at.timestamp())}",
+        # handing back the expired one it made half an hour ago. The address is in it because
+        # a reservation can be restarted for another address within the same second.
+        idempotency_key=(
+            f"sub-{reservation.id}-{int(reservation.expires_at.timestamp())}"
+            f"-{reservation.shipping_address_id or 0}"
+        ),
     )

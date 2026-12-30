@@ -48,6 +48,7 @@ class StoreFrontSummarySerializer(serializers.ModelSerializer):
         model = StoreFront
         fields = [
             "id", "title", "description", "slug", "theme", "style", "currency",
+            "shipping_countries",
             "logo_image", "banner_image", "owner",
             "logo_image_id", "banner_image_id",
             "created_at", "updated_at", "is_draft", 
@@ -85,6 +86,7 @@ class StoreFrontSerializer(serializers.ModelSerializer):
         model = StoreFront
         fields = [
             "id", "title", "description", "slug", "theme", "style", "currency",
+            "shipping_countries",
             "logo_image", "banner_image", "owner",
             "logo_image_id", "banner_image_id",
             "created_at", "updated_at", "is_draft",

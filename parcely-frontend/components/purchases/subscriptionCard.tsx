@@ -2,10 +2,12 @@ import Link from "next/link";
 import { planName } from "@/lib/price";
 import type { PurchasedSubscription } from "@/types/purchases";
 import { cardLabel, subscriptionPrice, subscriptionStatus, subscriptionTimeline } from "./format";
+import ShipsTo from "./shipsTo";
 import StatusBadge from "./statusBadge";
 
 // One subscription, as the buyer or the seller sees it. `showStorefront` is for
-// lists that span stores; `aside` is the seller's slot for who the buyer is.
+// lists that span stores; `aside` is for what the viewer can see or do beyond the card:
+// who the buyer is, for the seller, or changing the address, for the buyer.
 export default function SubscriptionCard({
     subscription,
     showStorefront = false,
@@ -42,6 +44,8 @@ export default function SubscriptionCard({
                 {timeline && <span>{timeline}</span>}
                 {card && <span>{card}</span>}
             </div>
+
+            {subscription.shipping_address && <ShipsTo address={subscription.shipping_address} />}
 
             {aside}
         </li>

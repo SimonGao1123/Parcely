@@ -1,5 +1,7 @@
 import CheckoutPanel from "@/app/(storefront)/_components/checkout/checkoutPanel";
 import SpotsLeft from "@/app/(storefront)/_components/checkout/spotsLeft";
+import { formatDate } from "@/components/purchases/format";
+import { getCheckoutAddressBook } from "@/lib/api/addresses/getCheckoutAddressBook";
 import { getMe } from "@/lib/api/auth/getMe";
 import { getBuyer } from "@/lib/api/checkout/getBuyer";
 import { getCheckoutPlan } from "@/lib/api/checkout/getCheckoutPlan";
@@ -18,7 +20,7 @@ export default async function SubscribePage({
     const { storefrontSlug, planId } = await params;
 
     // independent requests — awaiting them in sequence would waterfall
-    const [storefront, { product, plan_id }, buyer, me] = await Promise.all([
+    const [storefront, { product, plan_id, trial }, buyer, me] = await Promise.all([
         getStorefrontDetails(storefrontSlug),
         getCheckoutPlan(storefrontSlug, planId),
         getBuyer(storefrontSlug),
@@ -46,10 +48,19 @@ export default async function SubscribePage({
                     </span>
                 </div>
 
-                {plan.trial_period_days ? (
+                {trial.days ? (
                     <p className="text-sm">
-                        Starts with a {plan.trial_period_days}-day free trial — you won&apos;t be
-                        charged until it ends.
+                        Starts with a {trial.days}-day free trial — you won&apos;t be charged until it
+                        ends.
+                    </p>
+                ) : trial.ends_at ? (
+                    <p className="text-sm">
+                        Your earlier free trial still runs until {formatDate(trial.ends_at)} — you
+                        won&apos;t be charged until then.
+                    </p>
+                ) : plan.trial_period_days ? (
+                    <p className="text-sm">
+                        You&apos;ve already used your free trial, so you&apos;ll be charged today.
                     </p>
                 ) : null}
 
@@ -65,6 +76,7 @@ export default async function SubscribePage({
                 target={{ kind: "subscription", planId: plan.id }}
                 buyer={buyer}
                 signedInEmail={me?.email ?? null}
+                book={await getCheckoutAddressBook(storefront, buyer)}
                 unavailable={product.spots_left === 0 ? "This subscription is full right now." : null}
             />
         </main>

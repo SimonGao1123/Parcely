@@ -33,6 +33,7 @@ export type StorefrontSummary = {
     theme: Theme;
     style: StorefrontStyle;
     currency: Currency; // read-only, the owner's; changed through updateMe
+    shipping_countries: string[]; // ISO alpha-2; empty means the store doesn't ship
     logo_image: MediaBlob | null;
     banner_image: MediaBlob | null;
     owner: PublicOwner;

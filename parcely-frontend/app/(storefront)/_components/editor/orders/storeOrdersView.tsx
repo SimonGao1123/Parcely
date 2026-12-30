@@ -1,9 +1,12 @@
 import Link from "next/link";
 import SettingsTabs from "@/app/(storefront)/_components/editor/settingsTabs";
 import LinkTabs from "@/components/linkTabs";
+import { cancelEndsOn, isLive, shippingIssue } from "@/components/purchases/format";
 import Pager from "@/components/purchases/pager";
 import ReceiptCard from "@/components/purchases/receiptCard";
+import SubscriptionActions from "@/components/purchases/subscriptionActions";
 import SubscriptionCard from "@/components/purchases/subscriptionCard";
+import { cancelSubscription } from "@/lib/api/dashboard/customerActions";
 import { getStoreCustomers, getStoreOrders, getStoreSubscriptions } from "@/lib/api/dashboard/getDashboard";
 import type { Paginated } from "@/types/api";
 import type { Storefront } from "@/types/storefront";
@@ -13,7 +16,7 @@ export type OrdersView = "orders" | "subscriptions" | "customers";
 export type SubscriptionFilter = "live" | "ended" | undefined;
 
 // The seller's side of Purchases: what this storefront sold, who bought it, and
-// the one action a seller takes on a buyer - removing them.
+// what a seller can do about it - cancel one subscription, or remove a buyer.
 export default async function StoreOrdersView({
     storefront,
     view,
@@ -102,7 +105,20 @@ export default async function StoreOrdersView({
                                 <SubscriptionCard
                                     key={subscription.id}
                                     subscription={subscription}
-                                    aside={<Buyer email={subscription.customer.email} />}
+                                    aside={
+                                        <>
+                                            <ShippingNote issue={shippingIssue(subscription)} />
+                                            <Buyer email={subscription.customer.email} />
+                                            {isLive(subscription) && (
+                                                <SubscriptionActions
+                                                    ending={subscription.cancel_at_period_end}
+                                                    endsOn={cancelEndsOn(subscription)}
+                                                    note="The buyer isn't blocked and can still buy from you."
+                                                    cancel={cancelSubscription.bind(null, slug, subscription.id)}
+                                                />
+                                            )}
+                                        </>
+                                    }
                                 />
                             ))}
                         </ul>
@@ -122,6 +138,16 @@ export default async function StoreOrdersView({
                 />
             )}
         </div>
+    );
+}
+
+// The store's countries changed after they subscribed. Only the buyer can fix it.
+function ShippingNote({ issue }: { issue: ReturnType<typeof shippingIssue> }) {
+    if (!issue) return null;
+    return (
+        <p className="text-sm text-amber-700">
+            {issue === "missing" ? "No shipping address" : "Outside your shipping countries"}
+        </p>
     );
 }
 

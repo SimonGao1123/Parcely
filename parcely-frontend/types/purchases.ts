@@ -1,11 +1,16 @@
+import type { ShippingAddress } from "@/types/address";
 import type { MediaBlob } from "@/types/blob";
 import type { BillingInterval } from "@/types/product";
 import type { Currency } from "@/types/storefront";
 
-export type StorefrontRef = { title: string; slug: string };
+type StorefrontName = { title: string; slug: string };
+
+// Mirrors _StorefrontRefSerializer. The countries are what the store ships to now, which
+// may no longer include where an old purchase went.
+export type StorefrontRef = StorefrontName & { shipping_countries: string[] };
 
 // Mirrors PurchasedStorefrontSerializer - one choice in the Purchases store filter.
-export type PurchasedStorefront = StorefrontRef & { logo_image: MediaBlob | null };
+export type PurchasedStorefront = StorefrontName & { logo_image: MediaBlob | null };
 
 // Mirrors OrderLineSerializer - one billed line of a receipt.
 export type OrderLine = {
@@ -27,6 +32,7 @@ export type Receipt = {
     kind: "one_time" | "subscription";
     storefront: StorefrontRef | null;
     orders: OrderLine[];
+    shipping_address: ShippingAddress | null; // fixed when the payment was made
 };
 
 // Mirrors Stripe's subscription statuses verbatim.
@@ -62,4 +68,5 @@ export type PurchasedSubscription = {
     storefront: StorefrontRef;
     card_brand: string | null;
     card_last4: string | null;
+    shipping_address: ShippingAddress | null; // where the next payment ships
 };

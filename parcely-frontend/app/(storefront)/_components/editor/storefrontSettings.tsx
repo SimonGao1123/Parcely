@@ -7,6 +7,7 @@ import { useUploadFile } from "@/lib/api/s3/uploadFile";
 import { deleteStorefront } from "@/lib/api/storefront/deleteStorefront";
 import { updateStorefront, type UpdateStorefrontInput } from "@/lib/api/storefront/updateStorefront";
 import type { Storefront, StorefrontStyle, Theme } from "@/types/storefront";
+import CountrySelector from "../storefront/form/countrySelector";
 import ImagePicker from "../storefront/form/imagePicker";
 import StyleSelector from "../storefront/form/styleSelector";
 import ThemeSelector from "../storefront/form/themeSelector";
@@ -24,6 +25,7 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
     const [description, setDescription] = useState(storefront.description ?? "");
     const [theme, setTheme] = useState<Theme>(storefront.theme);
     const [style, setStyle] = useState<StorefrontStyle>(storefront.style);
+    const [countries, setCountries] = useState(storefront.shipping_countries);
 
     // A staged File and a "remove" flag are separate because on a PATCH the
     // absence of a new file is not the same instruction as detaching the old
@@ -75,6 +77,10 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
         if (trimmedDescription !== storefront.description) patch.description = trimmedDescription;
         if (theme !== storefront.theme) patch.theme = theme;
         if (JSON.stringify(style) !== JSON.stringify(storefront.style)) patch.style = style;
+        // Sorted, because the backend stores them that way and order means nothing.
+        if ([...countries].sort().join() !== storefront.shipping_countries.join()) {
+            patch.shipping_countries = countries;
+        }
 
         try {
             const logo = await resolveImage(logoFile, logoRemoved);
@@ -181,6 +187,8 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
                         . It can&apos;t be changed once any product in any storefront has a plan.
                     </span>
                 </div>
+
+                <CountrySelector value={countries} onChange={setCountries} />
 
                 <ThemeSelector value={theme} onChange={setTheme} />
 

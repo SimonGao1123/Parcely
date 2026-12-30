@@ -21,7 +21,13 @@ export type VerifyCodeResult = {
 export type CheckoutBuyer = { email: string; blocked: boolean };
 
 // Mirrors CheckoutPlanAPIView - one subscription plan for the subscribe page.
-export type CheckoutPlan = { plan_id: number; product: Product };
+export type CheckoutPlan = {
+    plan_id: number;
+    product: Product;
+    // What this buyer gets, not what the plan advertises: a full trial, the rest of one
+    // they started before, or both null for none.
+    trial: { days: number | null; ends_at: string | null };
+};
 
 // Mirrors CheckoutSessionStatusAPIView. fulfilled stays false until the webhook
 // has written the Payment or Subscription, which usually lands after the buyer does.

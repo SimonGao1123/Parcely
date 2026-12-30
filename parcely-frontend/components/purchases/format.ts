@@ -14,17 +14,20 @@ const BRANDS: Record<string, string> = {
     diners: "Diners Club",
     discover: "Discover",
     jcb: "JCB",
+    link: "Link",
     mastercard: "Mastercard",
     unionpay: "UnionPay",
     visa: "Visa",
 };
 
-// "Visa •••• 4242", or null when the payment carried no card - a $0 trial, or a
-// lookup that failed when the payment was recorded.
+// "Visa •••• 4242", or just "Link" for a payment made without giving us a card. Null when
+// nothing is known - a $0 trial, or a lookup that failed when the payment was recorded.
 export function cardLabel(brand: string | null, last4: string | null): string | null {
-    if (!last4) return null;
-    const name = brand ? (BRANDS[brand] ?? brand[0].toUpperCase() + brand.slice(1)) : "Card";
-    return `${name} •••• ${last4}`;
+    if (!brand && !last4) return null;
+    const name = brand
+        ? (BRANDS[brand] ?? (brand[0].toUpperCase() + brand.slice(1)).replaceAll("_", " "))
+        : "Card";
+    return last4 ? `${name} •••• ${last4}` : name;
 }
 
 export function subscriptionPrice(sub: PurchasedSubscription): string {
@@ -53,6 +56,29 @@ export function subscriptionTimeline(sub: PurchasedSubscription): string | null 
                 ? `Ends ${formatDate(sub.current_period_end)}`
                 : `Renews ${formatDate(sub.current_period_end)}`;
     }
+}
+
+// Mirrors LIVE_SUBSCRIPTION_STATUSES in billing/models.py.
+export function isLive(sub: PurchasedSubscription): boolean {
+    return ["active", "trialing", "past_due", "unpaid"].includes(sub.status);
+}
+
+// When cancelling a live subscription would take effect, or null if that is right away.
+// Mirrors cancel() in billing/subscription_actions.py.
+export function cancelEndsOn(sub: PurchasedSubscription): string | null {
+    if (sub.status !== "active" && sub.status !== "trialing") return null;
+    const end = sub.status === "trialing" ? sub.trial_end : sub.current_period_end;
+    return end ? formatDate(end) : "the end of the current period";
+}
+
+// What is wrong with where a live subscription ships, or null. Nothing stops it renewing
+// either way, so whoever is looking has to be told. A store that ships nowhere has no
+// countries to be outside of, and no address the buyer could change to.
+export function shippingIssue(sub: PurchasedSubscription): "missing" | "unsupported" | null {
+    const countries = sub.storefront.shipping_countries;
+    if (countries.length === 0 || !isLive(sub)) return null;
+    if (!sub.shipping_address) return "missing";
+    return countries.includes(sub.shipping_address.country) ? null : "unsupported";
 }
 
 const STATUS: Record<PurchasedSubscription["status"], { label: string; tone: "good" | "warn" | "muted" }> = {

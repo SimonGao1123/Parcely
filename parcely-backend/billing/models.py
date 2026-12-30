@@ -3,6 +3,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from common.models import TimestampedModel
 from accounts.models import Currency, Customer
+from billing.address_rules import ADDRESS_FIELDS, normalize_address
 from products.models import Plan, Product
 # Create your models here.
 
@@ -29,6 +30,70 @@ class StripeEvent(TimestampedModel):
                 name="idx_stripe_event_unprocessed",
             )
         ]
+
+
+class Address(TimestampedModel):
+    """Somewhere a customer has things shipped.
+
+    The address itself never changes once saved. Editing one archives the row and writes
+    a new one (billing.addresses.replace_address), so a payment or subscription pointing
+    here always shows the address it was given. Rows are archived rather than deleted for
+    the same reason.
+
+    Belongs to a Customer, so it is per seller and guests have them too.
+    """
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="addresses")
+
+    name = models.CharField(max_length=255)
+    line1 = models.CharField(max_length=255)
+    line2 = models.CharField(max_length=255, blank=True, default="")
+    # Blank is legitimate for these three: not every country has all of them.
+    # billing.address_rules requires them where they are known to exist.
+    city = models.CharField(max_length=255, blank=True, default="")
+    state = models.CharField(max_length=255, blank=True, default="")
+    postal_code = models.CharField(max_length=32, blank=True, default="")
+    country = models.CharField(max_length=2)
+    phone = models.CharField(max_length=32, blank=True, default="")
+
+    # Preselected at checkout. At most one per customer.
+    is_default = models.BooleanField(default=False)
+    # Set when the buyer edits or removes the address. Null means it can still be chosen.
+    archived_at = models.DateTimeField(null=True, blank=True)
+
+    def clean(self):
+        super().clean()
+        for field, value in normalize_address(
+            {f: getattr(self, f) for f in ADDRESS_FIELDS}
+        ).items():
+            setattr(self, field, value)
+
+        if not self._state.adding:
+            saved = Address.objects.filter(pk=self.pk).values(*ADDRESS_FIELDS).first()
+            if saved and any(saved[f] != getattr(self, f) for f in ADDRESS_FIELDS):
+                raise ValidationError("A saved address can't be changed, only replaced")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer"],
+                condition=models.Q(is_default=True),
+                name="uniq_address_customer_default",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_default=False) | models.Q(archived_at__isnull=True),
+                name="address_default_is_not_archived",
+            ),
+        ]
+        indexes = [models.Index(fields=["customer", "archived_at"])]
+
+
+def _check_address_owner(row):
+    if row.shipping_address_id and row.shipping_address.customer_id != row.customer_id:
+        raise ValidationError("Shipping address must belong to the same customer")
 
 
 class Payment(TimestampedModel):
@@ -65,6 +130,22 @@ class Payment(TimestampedModel):
     # holds up fulfilment.
     card_brand = models.CharField(max_length=32, null=True, blank=True)
     card_last4 = models.CharField(max_length=4, null=True, blank=True)
+
+    # Where this payment's orders ship. Fixed once written, unlike the subscription's own,
+    # which each new invoice copies from. Null when the storefront did not ship.
+    shipping_address = models.ForeignKey(
+        Address, on_delete=models.PROTECT, related_name="payments", null=True, blank=True
+    )
+
+    def clean(self):
+        super().clean()
+        _check_address_owner(self)
+        if not self._state.adding:
+            saved = Payment.objects.filter(pk=self.pk).values_list(
+                "shipping_address_id", flat=True
+            ).first()
+            if saved != self.shipping_address_id:
+                raise ValidationError("A payment's shipping address can't be changed")
 
     def save(self, *args, **kwargs):
         self.full_clean()
@@ -183,8 +264,15 @@ class Subscription(TimestampedModel):
     # the gate was raced.
     over_capacity = models.BooleanField(default=False)
 
+    # Where the next payment ships. The buyer can change it; past payments keep their own.
+    # Null when the storefront did not ship at the time they subscribed.
+    shipping_address = models.ForeignKey(
+        Address, on_delete=models.PROTECT, related_name="subscriptions", null=True, blank=True
+    )
+
     def clean(self):
         super().clean()
+        _check_address_owner(self)
         if self.plan_id and not self.plan.product.is_subscription:
             raise ValidationError(
                 "A subscription requires a plan whose product is a subscription"
@@ -270,6 +358,12 @@ class SubscriptionCheckout(TimestampedModel):
     # Expiry is the release mechanism: billing.capacity.reserved_count filters on it, so a
     # lapsed reservation stops counting on its own and needs no sweep job.
     expires_at = models.DateTimeField()
+
+    # The address the open session was created with. A different one means that session
+    # must be replaced rather than resumed.
+    shipping_address = models.ForeignKey(
+        Address, on_delete=models.CASCADE, related_name="+", null=True, blank=True
+    )
 
     def save(self, *args, **kwargs):
         self.full_clean()

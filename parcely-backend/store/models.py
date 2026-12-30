@@ -1,10 +1,11 @@
 import copy
 
+from django.contrib.postgres.fields import ArrayField
 from django.db import models, transaction
 from s3.models import Blob
 from accounts.models import AppUser
 from common.models import TimestampedModel
-from store.constants import RESERVED_PAGE_SLUGS
+from store.constants import RESERVED_PAGE_SLUGS, SHIPPING_COUNTRIES
 from store.blocks.validators import validate_style, validate_page_block_style, validate_page_block_layout, validate_page_block_content, validate_page_layout, normalize_page_block_style, normalize_page_block_layout
 from django.utils.text import slugify
 from django.core.exceptions import ValidationError
@@ -68,6 +69,15 @@ class StoreFront(TimestampedModel):
 
     is_draft = models.BooleanField(default=True)
 
+    # Countries this storefront ships to, as ISO alpha-2 codes. Empty means it does not
+    # ship, and checkout then asks for no address. Per storefront rather than per seller
+    # because one seller's stores can ship to different places.
+    shipping_countries = ArrayField(models.CharField(max_length=2), default=list, blank=True)
+
+    @property
+    def ships(self) -> bool:
+        return bool(self.shipping_countries)
+
     def __init__(self, *args, **kwargs): # keep track of previous state so only run validation for homepage
         super().__init__(*args, **kwargs)
         self._original_title = self.title
@@ -85,6 +95,13 @@ class StoreFront(TimestampedModel):
         # would raise RelatedObjectDoesNotExist and surface as a 500.
         if self._state.adding and self.owner_id and not self.owner.can_sell:
             raise ValidationError("Finish Stripe onboarding before creating a storefront.")
+
+        self.shipping_countries = sorted({c.upper() for c in self.shipping_countries or []})
+        unknown = [c for c in self.shipping_countries if c not in SHIPPING_COUNTRIES]
+        if unknown:
+            raise ValidationError(
+                {"shipping_countries": f"Not a country we can ship to: {', '.join(unknown)}"}
+            )
 
         if self.homepage and self.homepage.storefront_id != self.pk:
             raise ValidationError("Homepage must belong to this storefront")

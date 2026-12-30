@@ -6,14 +6,14 @@ out of scope here — where a decision is settled but unwritten, it is marked.
 ```
 BUILT                                         NOT BUILT
 ────────────────────────────────────          ──────────────────────────────
-Connect onboarding (Accounts v2)              Buyer self-service (cancel, swap card;
-Platform webhook  (v2 thin events)              no Customer Portal)
+Connect onboarding (Accounts v2)              Buyer card changes (no
+Platform webhook  (v2 thin events)              Customer Portal)
 Connect webhook   (v1, 9 fulfilment events)   Refunds, disputes
 Catalog sync      (Plan → prod_ + price_)     Real email provider (file backend only)
 Email OTP + scoped buyer tokens               Platform revenue (no application fee)
 Checkout: cart (payment) + subscribe          Tax
 Capacity reservation (SubscriptionCheckout)   Rate limiting (OTP or anything else)
-Success page (session status, polls)          Automated tests (none in the repo)
+Success page (session status, polls)          Automated tests outside billing
 Buyer purchases (all stores + per store)      Retry sweeper for failed events
 Seller dashboard (orders, subs, customers,
   remove = block + cancel, unblock)
@@ -142,8 +142,8 @@ Cart ──► CartItem ──► Plan                StoreFront
          CartItem.clean() refuses a plan whose product is_subscription
 
 IN FLIGHT
-SubscriptionCheckout ──► Customer, Plan   a buyer on Stripe's page holding a
-                                          capacity slot; expires_at IS the release
+SubscriptionCheckout ──► Customer, Plan,  a buyer on Stripe's page holding a
+                         Address          capacity slot; expires_at IS the release
 
 MONEY — written by webhooks only, after the money has moved
                                               cardinalities
@@ -155,6 +155,12 @@ MONEY — written by webhooks only, after the money has moved
 
     Customer is a direct FK on all four, so "this buyer's history"
     is one indexed read rather than a join through Payment.
+
+SHIPPING
+Customer ──► Address (N, one default)     rows never change: an edit archives the
+Payment ──► Address                       old one and writes a new one
+Subscription ──► Address                  Payment's is fixed; Subscription's is where
+                                          the next Payment ships
 
 INFRASTRUCTURE
 StripeEvent  webhook idempotency (stripe_event_id UNIQUE)
@@ -443,6 +449,18 @@ because a key outlives the session it describes (24 hours at Stripe):
 The subscription endpoint keeps its key. The reservation already gives it one
 session at a time, dying together with the session.
 
+**Changing the address after opening a subscription session** is the one case that
+replaces it. The address is in the session's parameters, so replaying the key would be
+rejected, and Stripe wants at least 30 minutes on a new session. So the old session is
+retired first (409 if it was already paid), then `capacity.claim` restarts the
+reservation with a fresh deadline. `attach_session` writes only if the reservation is
+still the one this request claimed. If not, another tab won, and this request expires the
+session it just made.
+
+**Stripe never sees a shipping address, only its id**, in `metadata.shipping_address_id`
+(also on `subscription_data`). Address rows are never deleted or changed, so the id still
+means the same place when the webhook reads it, even if the buyer edited it meanwhile.
+
 ### 3.3 Why `Subscription` maps to `si_`
 
 **A Checkout Session creates at most one Stripe Subscription.** N recurring items
@@ -507,7 +525,7 @@ Three details that are easy to get wrong:
 - **Expiry is the entire release mechanism.** `reserved_count` filters on
   `expires_at > now()`, so a lapsed reservation stops counting by itself. Nothing
   sweeps the table.
-- **A live claim is handed back untouched, never extended.** Its deadline is sent
+- **A live claim for the same address is handed back untouched, never extended.** Its deadline is sent
   to Stripe under an idempotency key; pushing it forward on a double-click would
   change the parameters behind a key Stripe has already seen, and Stripe rejects
   the replay rather than returning the session it already made.
@@ -566,8 +584,10 @@ X-Purchases-Session: <same payload, different salt>                  purchases s
 One OTP, two scopes, chosen by `purpose` at verify time. The scopes differ by
 **salt**, not by a payload field, so a forgotten scope check fails the signature
 instead of letting a checkout token read history or a history token check out.
-The purchases token is read-only: it lists one guest's payments and subscriptions
-at one seller. A signed-in buyer needs neither for history — Clerk identifies
+The purchases token lists one guest's payments and subscriptions at one seller,
+manages their saved addresses, and changes where a live subscription ships. The
+checkout token can also manage addresses, but can't move a subscription: editing an
+address archives it and the subscription stays on the old row. A signed-in buyer needs neither for history — Clerk identifies
 them — but still needs the checkout token to pay.
 
 Cookies were rejected: DRF here has no `SessionAuthentication`, so its views are
@@ -578,8 +598,8 @@ Django server-side from Next, holding the token in an httpOnly cookie and
 forwarding it as a header, so CORS never applies to it.
 
 No table because the token's only power is creating a Checkout Session for its own
-`Customer`, and the card is entered on Stripe's hosted page — so a stolen token
-buys *for* the victim rather than from them.
+`Customer` and editing its saved addresses, and the card is entered on Stripe's
+hosted page — so a stolen token buys *for* the victim rather than from them.
 
 The signature proves we minted the token, **not** that we minted it for this
 seller, so `read_buyer_customer` matches `seller_id` against the `Customer` row
@@ -594,11 +614,12 @@ check reads `Customer.user` at request time rather than storing the signer in th
 That way a guest who signs up later (the Clerk webhook links their Customer) must sign in
 to use an old token.
 
-**Neither token may be accepted by a "manage purchases" flow** — cancelling a
-subscription, swapping a card. Those are real privileges and need a revocable
-credential or a fresh OTP. This is the single line that makes the no-table choice
-safe. Reading history is the one exception, and it has its own scope for that
-reason.
+**The checkout token may never manage purchases, and neither token may swap a card.**
+That needs a revocable credential or a fresh OTP. This is the single line that makes the
+no-table choice safe. The purchases scope allows reading history, changing where a
+subscription ships, and cancelling or resuming one. The last two were a deliberate trade: a stricter token would
+only have shortened the exposure on a shared browser from 60 minutes to 10, using the
+same emailed code.
 
 **There is no real email provider.** `core/settings.py` uses the file-based
 backend, so every OTP lands as a file under `parcely-backend/tmp/emails/`. A
@@ -699,7 +720,7 @@ dedupe it against the `checkout.session.*` event for the same money.
 `customer.subscription.created` is needed because making subscription creation
 depend on `invoice.paid` is a bet on the trial invoice, and a free trial goes
 straight to `trialing`. It races `invoice.paid` for the same `si_`, which
-`_sync_subscription`'s `update_or_create` on `stripe_subscription_item_id` makes
+`sync_subscription`'s `update_or_create` on `stripe_subscription_item_id` makes
 safe in either order.
 
 `checkout.session.completed` fires in subscription mode too and **must not write a
@@ -727,7 +748,7 @@ Stripe customer on the event is not. A guard that fails logs a warning and
 
 ### 5.4 Ordering, resolution, and the one refetch
 
-**Events arrive out of order.** `_sync_subscription` writes Stripe's current state
+**Events arrive out of order.** `sync_subscription` writes Stripe's current state
 absolutely rather than applying a delta, which makes it order-independent: whichever
 of `.created` / `.updated` / `invoice.paid` lands first produces the same rows, and
 a late duplicate overwrites with identical values. Never derive state by
@@ -814,7 +835,7 @@ Subscription:
       ← partial on purpose: an unconditional unique would let a cancelled row
         occupy the slot forever and permanently bar a resubscribe.
         Keyed on product, not plan, so a plan swap inside one product collides —
-        which is why _sync_subscription retires vanished si_ rows BEFORE
+        which is why sync_subscription retires vanished si_ rows BEFORE
         inserting the replacement.
 
 SubscriptionCheckout:
@@ -829,6 +850,11 @@ SubscriptionCheckout:
 Order:
   payment NOT NULL                        ← written after money moves, never before
   CHECK quantity >= 1                     ← PositiveIntegerField permits 0
+
+Address:
+  UNIQUE (customer) WHERE is_default      ← at most one default
+  CHECK  a default is not archived
+  PROTECT from Payment and Subscription   ← archived, never deleted
 
 StripeEvent:
   UNIQUE (stripe_event_id)
@@ -845,8 +871,11 @@ Cross-row rules live in `clean()`, since they are not expressible as CHECKs:
   must match on both customer and plan.
 - `Subscription.plan.product.is_subscription` must be true, and `ended_at` may
   only be set once status is `canceled` or `incomplete_expired`. This is why
-  `_sync_subscription` sets `ended_at` conditionally on `ENDED_SUBSCRIPTION_STATUSES`
+  `sync_subscription` sets `ended_at` conditionally on `ENDED_SUBSCRIPTION_STATUSES`
   rather than copying it across unconditionally.
+- `Payment.shipping_address` and `Subscription.shipping_address` must belong to the same
+  customer, and a saved `Payment`'s can't change. A saved `Address`'s contents can't
+  change either.
 
 `email_verified_at` is what makes account-less checkout safe, **not** the presence
 of an `AppUser`. Because an unverified email can never reach a `cus_...`, nobody
@@ -903,9 +932,9 @@ than striking it through — git keeps the history.
 2. **No real email provider** (§4.1), and **no rate limiting** anywhere — `send-otp`
    will email any address as often as it is called, and `verify-email` is guarded
    only by the 3-attempt counter per code.
-3. **No buyer self-service.** The only cancellation path is the seller's Remove
-   (block + cancel immediately). A buyer cannot cancel, see invoices on Stripe, or
-   change a card. The natural fit is a Stripe Customer Portal session on the
+3. **A buyer cannot change their card** or see invoices on Stripe, though they can
+   cancel and resume (`billing/subscription_actions.py`). An overdue buyer is told to
+   update a card with nowhere to do it. The natural fit is a Stripe Customer Portal session on the
    connected account, authorised by a fresh OTP (§4.1), with a portal configuration
    per connected account.
 4. **Refunds and disputes are unmodelled.** `Payment` has no status column by
@@ -914,7 +943,7 @@ than striking it through — git keeps the history.
 **Correctness, narrower**
 
 5. **A Stripe-side item removal silently ends a subscription locally.**
-   `_sync_subscription` marks rows whose `si_` vanished as `canceled`. Correct for
+   `sync_subscription` marks rows whose `si_` vanished as `canceled`. Correct for
    a plan swap, but indistinguishable from a seller removing an item in the
    dashboard, and nothing records which it was.
 6. **Adoption can drop a status write.** If the account webhook's adoption UPDATE
@@ -941,7 +970,7 @@ than striking it through — git keeps the history.
     no Continue for up to 30 minutes, so the "retry resumes the same session" path
     only works while other spots remain. Fix: report `spots_left` excluding the
     verified customer, or let `claim` decide instead of hiding Continue.
-12. **`_sync_subscription` is not atomic on subscription events.** The retire
+12. **`sync_subscription` is not atomic on subscription events.** The retire
     UPDATE and the upserts can commit separately if it fails midway (the checkout
     path wraps it; `customer.subscription.*` does not).
 13. **Invoice lines have no plan-by-metadata fallback.** A line with no local

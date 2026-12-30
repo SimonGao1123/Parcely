@@ -4,8 +4,9 @@ from django.conf import settings
 from accounts.models import AppUser
 
 # The one client in the process - billing.webhooks.views imports this rather
-# than building a second.
-_client = stripe.StripeClient(settings.STRIPE_SECRET_KEY)
+# than building a second. Retries are named because a StripeClient defaults to none; the SDK
+# puts its own idempotency key on any call without one, so a retry cannot act twice.
+_client = stripe.StripeClient(settings.STRIPE_SECRET_KEY, max_network_retries=2)
 
 # v2 Accounts omit configuration/requirements/identity unless asked for by name.
 # Without this the response carries configuration=None, so attribute access raises

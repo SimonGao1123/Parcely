@@ -2,6 +2,7 @@ import Link from "next/link";
 import { formatPrice } from "@/lib/price";
 import type { Receipt } from "@/types/purchases";
 import { cardLabel, formatDate } from "./format";
+import ShipsTo from "./shipsTo";
 import StatusBadge from "./statusBadge";
 
 // One payment and the lines it paid for. There is no status to show beyond Paid:
@@ -58,6 +59,8 @@ export default function ReceiptCard({
                 )}
                 {card && <span>{card}</span>}
             </div>
+
+            {receipt.shipping_address && <ShipsTo address={receipt.shipping_address} />}
 
             {aside}
         </li>

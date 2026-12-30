@@ -5,6 +5,7 @@ import { useUploadFile } from "@/lib/api/s3/uploadFile";
 import { createStorefront } from "@/lib/api/storefront/createStorefront";
 import type { StorefrontStyle, Theme } from "@/types/storefront";
 import Button from "@/components/button";
+import CountrySelector from "./form/countrySelector";
 import ImagePicker from "./form/imagePicker";
 import StyleSelector, { DEFAULT_STOREFRONT_STYLE } from "./form/styleSelector";
 import ThemeSelector from "./form/themeSelector";
@@ -19,6 +20,8 @@ export default function CreateStorefrontForm() {
     const [description, setDescription] = useState("");
     const [theme, setTheme] = useState<Theme>("minimalist");
     const [style, setStyle] = useState<StorefrontStyle>(DEFAULT_STOREFRONT_STYLE);
+    // Every seller's Stripe account is US for now (DEFAULT_COUNTRY in connect_api.py).
+    const [countries, setCountries] = useState<string[]>(["US"]);
     const [logoFile, setLogoFile] = useState<File | null>(null);
     const [bannerFile, setBannerFile] = useState<File | null>(null);
 
@@ -70,6 +73,7 @@ export default function CreateStorefrontForm() {
             description: description.trim() || null,
             theme,
             style,
+            shipping_countries: countries,
             logo_image_id,
             banner_image_id,
         });
@@ -106,6 +110,8 @@ export default function CreateStorefrontForm() {
             <ThemeSelector value={theme} onChange={setTheme} />
 
             <StyleSelector value={style} onChange={setStyle} />
+
+            <CountrySelector value={countries} onChange={setCountries} />
 
             <div className="flex flex-wrap gap-8">
                 <ImagePicker label="Logo" file={logoFile} onChange={setLogoFile} />

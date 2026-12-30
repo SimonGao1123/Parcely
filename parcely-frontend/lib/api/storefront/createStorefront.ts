@@ -11,6 +11,7 @@ export type CreateStorefrontInput = {
     description: string | null;
     theme: Theme;
     style: StorefrontStyle;
+    shipping_countries: string[];
     logo_image_id: number | null;
     banner_image_id: number | null;
 };

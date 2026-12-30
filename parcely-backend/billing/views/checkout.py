@@ -1,3 +1,6 @@
+import logging
+from datetime import UTC, datetime
+
 import stripe
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -8,13 +11,28 @@ from rest_framework.views import APIView
 
 from accounts.buyer_session import buyer_from_request
 from billing import capacity, stripe_checkout
+from billing.addresses import AddressNotUsable, address_for_storefront
 from billing.connect_api import _client
-from billing.models import LIVE_SUBSCRIPTION_STATUSES, Payment, Subscription
+from billing.models import (
+    LIVE_SUBSCRIPTION_STATUSES,
+    Payment,
+    Subscription,
+    SubscriptionCheckout,
+)
+from billing.trials import trial_for
 from cart.models import Cart
 from cart.services import find_cart
 from products.models import Plan
 from products.serializers import ProductSummarySerializer
 from store.models import StoreFront
+
+logger = logging.getLogger(__name__)
+
+
+def _blocked():
+    return Response(
+        {"detail": "You can't purchase from this store."}, status=status.HTTP_403_FORBIDDEN
+    )
 
 
 class _BuyerCheckoutAPIView(APIView):
@@ -43,10 +61,7 @@ class _BuyerCheckoutAPIView(APIView):
 
         # 403 rather than a pretend 401: re-verifying cannot lift it, only the seller can.
         if customer.blocked_at is not None:
-            return storefront, None, Response(
-                {"detail": "You can't purchase from this store."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+            return storefront, None, _blocked()
 
         # Matched on the link as well as the address: the seller's Customer row can be
         # linked to their account under an email they have since changed at Clerk.
@@ -110,10 +125,22 @@ class CreateCheckoutSessionAPIView(_BuyerCheckoutAPIView):
                 )
 
             try:
-                session = stripe_checkout.cart_session(
-                    customer=customer, cart=cart, items=items, storefront=storefront
+                address = address_for_storefront(
+                    customer, storefront, request.data.get("address_id")
                 )
-            except stripe_checkout.CartSessionPending:
+            except AddressNotUsable as problem:
+                return Response(
+                    {"detail": str(problem)}, status=status.HTTP_400_BAD_REQUEST
+                )
+
+            try:
+                session = stripe_checkout.cart_session(
+                    customer=customer, cart=cart, items=items, storefront=storefront,
+                    address=address,
+                )
+            except stripe_checkout.BuyerBlocked:
+                return _blocked()
+            except stripe_checkout.SessionPending:
                 return Response(
                     {"cart": "Your payment for this cart is still being processed."},
                     status=status.HTTP_409_CONFLICT,
@@ -182,21 +209,66 @@ class CreateSubscriptionCheckoutSessionAPIView(_BuyerCheckoutAPIView):
         # Without this the buyer pays on Stripe's page and the webhook then collides with
         # uniq_subscription_customer_product_live - a charge with no subscription row. This
         # check is what keeps a real buyer from ever reaching that constraint.
-        if Subscription.objects.filter(
+        current = Subscription.objects.filter(
             customer=customer,
             product_id=plan.product_id,
             status__in=LIVE_SUBSCRIPTION_STATUSES,
-        ).exists():
+        ).first()
+        if current is not None and current.cancel_at_period_end:
+            # Not resumed here: that restarts charges on a saved card, which the checkout
+            # token must not be able to do. `code` sends the buyer to their purchases.
+            return Response(
+                {
+                    "detail": f"Your {plan.product.name} subscription hasn't ended yet. "
+                    "Resume it from your purchases.",
+                    "code": "resume",
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if current is not None:
             return Response(
                 {"plan_id": f"You are already subscribed to {plan.product.name}."},
                 status=status.HTTP_409_CONFLICT,
             )
 
+        try:
+            address = address_for_storefront(
+                customer, storefront, request.data.get("address_id")
+            )
+        except AddressNotUsable as problem:
+            return Response({"detail": str(problem)}, status=status.HTTP_400_BAD_REQUEST)
+
+        # The buyer backed out of Stripe and picked another address. The open session names
+        # the old one, so it is closed before a replacement exists - before the claim, too,
+        # so that a failure here leaves the reservation still pointing at it.
+        retired_session_id = None
+        held = capacity.live_reservation(customer, plan)
+        if (
+            held is not None
+            and held.stripe_checkout_session_id
+            and held.shipping_address_id != (address.pk if address else None)
+        ):
+            try:
+                stripe_checkout.retire_session(held.stripe_checkout_session_id, storefront)
+            except stripe_checkout.SessionPending:
+                return Response(
+                    {"detail": "Your payment for this subscription is still being processed."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            except stripe.StripeError:
+                return Response(
+                    {"detail": "Could not start checkout, try again."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            retired_session_id = held.stripe_checkout_session_id
+
         # Last, because it is the only step that writes. Every cheap rejection above
         # happens before a row is locked.
         try:
             with transaction.atomic():
-                reservation = capacity.claim(customer, plan)
+                reservation = capacity.claim(customer, plan, address, retired_session_id)
+        except capacity.ReservationChanged:
+            return self._changed_elsewhere()
         except capacity.CapacityFull as full:
             return Response(
                 {"plan_id": f"No spots left for {full.product.name}."},
@@ -214,7 +286,18 @@ class CreateSubscriptionCheckoutSessionAPIView(_BuyerCheckoutAPIView):
                 storefront=storefront,
                 reservation=reservation,
             )
-        except stripe.StripeError:
+        except stripe_checkout.BuyerBlocked:
+            capacity.release(reservation)
+            return _blocked()
+        except stripe.StripeError as problem:
+            if problem.http_status == status.HTTP_409_CONFLICT:
+                # A double click: the first request is still creating this same session, and
+                # needs the reservation it is about to attach it to.
+                return self._changed_elsewhere()
+            if isinstance(problem, stripe.IdempotencyError):
+                # The plan was edited since the open session was made, so it can never be
+                # resumed. Closed here, or the buyer is stuck until it expires.
+                self._abandon(reservation, storefront)
             # Otherwise a failed call sits on a capacity slot for the full 30 minutes.
             capacity.release(reservation)
             return Response(
@@ -222,22 +305,54 @@ class CreateSubscriptionCheckoutSessionAPIView(_BuyerCheckoutAPIView):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
-        capacity.attach_session(reservation, session.id)
+        if not capacity.attach_session(reservation, session.id):
+            # Another tab restarted this checkout for a different address meanwhile. Its
+            # session is the one that counts, so this one must not stay payable.
+            try:
+                stripe_checkout.expire_session(session.id, storefront)
+            except stripe.StripeError:
+                logger.warning("Could not expire superseded session %s", session.id)
+            return self._changed_elsewhere()
 
         return Response({"url": session.url, "session_id": session.id})
 
+    @staticmethod
+    def _abandon(reservation, storefront):
+        """Close the reservation's session so release() may drop it. If Stripe won't, both
+        are left as they are."""
+        session_id = reservation.stripe_checkout_session_id
+        if session_id is None:
+            return
+        try:
+            stripe_checkout.retire_session(session_id, storefront)
+        except (stripe_checkout.SessionPending, stripe.StripeError):
+            return
+        SubscriptionCheckout.objects.filter(
+            pk=reservation.pk, stripe_checkout_session_id=session_id
+        ).update(stripe_checkout_session_id=None)
+
+    @staticmethod
+    def _changed_elsewhere():
+        return Response(
+            {"detail": "This checkout is already open in another tab. Try again."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
 
 class CheckoutPlanAPIView(APIView):
-    """One subscription plan as the subscribe page shows it, before any verification.
+    """One subscription plan as the subscribe page shows it, before or after verification.
 
     Public on purpose - it is what a page block already exposes - and limited to plans a
     buyer could actually subscribe to, so a draft store or a retired product reads as a 404.
+    A verified buyer's token changes only the trial, which they may have already used.
     """
     permission_classes = [AllowAny]
 
     def get(self, request, *args, **kwargs):
         plan = get_object_or_404(
-            Plan.objects.select_related("product__display_image").prefetch_related(
+            Plan.objects.select_related(
+                "product__display_image", "product__storefront__owner"
+            ).prefetch_related(
                 "product__plans"
             ),
             id=kwargs["plan_id"],
@@ -246,9 +361,18 @@ class CheckoutPlanAPIView(APIView):
             product__is_active=True,
             product__is_subscription=True,
         )
+        trial = trial_for(buyer_from_request(request, plan.product.storefront), plan)
         return Response(
             {
                 "plan_id": plan.id,
+                "trial": {
+                    "days": trial.get("trial_period_days"),
+                    "ends_at": (
+                        datetime.fromtimestamp(trial["trial_end"], UTC)
+                        if "trial_end" in trial
+                        else None
+                    ),
+                },
                 "product": ProductSummarySerializer(
                     plan.product, context={"request": request}
                 ).data,

@@ -29,7 +29,16 @@ async function start(storefrontSlug: string, path: string, body?: object): Promi
         return { error: "Your verification expired. Confirm your email again.", needsVerification: true };
     }
 
+    if (response.status === 409) {
+        // Cancelled but not over yet, so there is nothing to buy, only a cancel to undo.
+        const body = await response.clone().json().catch(() => null);
+        if (body?.code === "resume") redirect(`/${storefrontSlug}/purchases/subscriptions`);
+    }
+
     if (!response.ok) {
+        // The page may be out of date: an address removed in another tab, or a store that
+        // has started shipping since.
+        refresh();
         return { error: await errorFrom(response, "Could not start checkout. Try again.") };
     }
 
@@ -38,16 +47,22 @@ async function start(storefrontSlug: string, path: string, body?: object): Promi
     redirect(url);
 }
 
+// addressId is null only for a store that doesn't ship; the backend requires it otherwise.
+//
 // The cart, always one-time. Subscriptions never reach this - the cart refuses them.
-export async function startCartCheckout(storefrontSlug: string): Promise<CheckoutError> {
-    return start(storefrontSlug, "session");
+export async function startCartCheckout(
+    storefrontSlug: string,
+    addressId: number | null,
+): Promise<CheckoutError> {
+    return start(storefrontSlug, "session", { address_id: addressId });
 }
 
 // One subscription plan, bought directly. Retrying while a session is still open
-// resumes that same session rather than starting a second.
+// resumes that same session rather than starting a second, unless the address changed.
 export async function startSubscriptionCheckout(
     storefrontSlug: string,
     planId: number,
+    addressId: number | null,
 ): Promise<CheckoutError> {
-    return start(storefrontSlug, "subscription", { plan_id: planId });
+    return start(storefrontSlug, "subscription", { plan_id: planId, address_id: addressId });
 }

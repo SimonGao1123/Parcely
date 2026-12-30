@@ -12,12 +12,15 @@ export default function PurchaseList({
     page,
     hrefFor,
     showStorefront,
+    subscriptionAside,
 }: {
     kind: PurchaseKind;
     data: PurchasePage | { error: string };
     page: number;
     hrefFor: (page: number) => string;
     showStorefront: boolean;
+    // What the buyer can do with one subscription, which depends on the page.
+    subscriptionAside?: (subscription: PurchasedSubscription) => React.ReactNode;
 }) {
     if ("error" in data) {
         return <p className="text-sm whitespace-pre-line text-red-600">{data.error}</p>;
@@ -36,7 +39,12 @@ export default function PurchaseList({
             <ul className="flex flex-col gap-3">
                 {kind === "subscriptions"
                     ? (data.results as PurchasedSubscription[]).map((sub) => (
-                          <SubscriptionCard key={sub.id} subscription={sub} showStorefront={showStorefront} />
+                          <SubscriptionCard
+                              key={sub.id}
+                              subscription={sub}
+                              showStorefront={showStorefront}
+                              aside={subscriptionAside?.(sub)}
+                          />
                       ))
                     : (data.results as Receipt[]).map((receipt) => (
                           <ReceiptCard key={receipt.id} receipt={receipt} showStorefront={showStorefront} />

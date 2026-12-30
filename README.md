@@ -41,13 +41,14 @@ docs/api/           API reference: one file per Django app, kept current with th
   plans. Email OTP leads to a scoped buyer token, then Stripe Checkout, then webhook
   fulfilment, then the success page.
 - **Purchases:** buyers see their orders and subscriptions across all stores (signed in,
-  with a store filter) or per store (signed in, or a guest with a code).
-- **Seller dashboard:** orders, subscriptions and customers per storefront. Remove
-  (block plus cancel) and unblock.
+  with a store filter) or per store (signed in, or a guest with a code). They can cancel a
+  subscription and resume it before it ends.
+- **Seller dashboard:** orders, subscriptions and customers per storefront. Cancel
+  one subscription, remove a buyer (block plus cancel) or unblock them.
 
-The open gaps are listed in `STRIPE.md` §8. The largest: buyers can't cancel subscriptions
-themselves, there are no refunds, no real email provider, no rate limiting, and no
-automated tests.
+The open gaps are listed in `STRIPE.md` §8. The largest: buyers can't change
+their card, there are no refunds, no real email provider, no rate limiting, and automated
+tests cover only billing.
 
 ## Running locally
 
@@ -80,7 +81,10 @@ pnpm dev                                  # http://localhost:3000
 
 `parcely-frontend/.env` needs `NEXT_PUBLIC_BACKEND_API_URL` (e.g.
 `http://localhost:8000`) and Clerk's `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and
-`CLERK_SECRET_KEY`.
+`CLERK_SECRET_KEY`. For the shipping address form it also needs
+`NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, the same `pk_test_…` as the backend's
+`STRIPE_PUBLISHABLE_KEY`. `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` is optional and turns on
+address suggestions.
 
 **Webhooks**, for the full purchase flow: expose port 8000 (a tunnel or the Stripe CLI)
 and point Clerk at `/webhooks/clerk/`, and Stripe at `/webhooks/stripe/platform/` and

@@ -4,6 +4,7 @@ import CartLineItem from "@/app/(storefront)/_components/carts/cartLineItem";
 import ClearCartButton from "@/app/(storefront)/_components/carts/clearCartButton";
 import CheckoutPanel from "@/app/(storefront)/_components/checkout/checkoutPanel";
 import { orderPages } from "@/app/(storefront)/_components/storefront/orderPages";
+import { getCheckoutAddressBook } from "@/lib/api/addresses/getCheckoutAddressBook";
 import { getMe } from "@/lib/api/auth/getMe";
 import { getCart } from "@/lib/api/cart/getCart";
 import { getBuyer } from "@/lib/api/checkout/getBuyer";
@@ -89,6 +90,7 @@ export default async function CartPage({
                 target={{ kind: "cart" }}
                 buyer={buyer}
                 signedInEmail={me?.email ?? null}
+                book={await getCheckoutAddressBook(storefront, buyer)}
             />
         </Shell>
     );

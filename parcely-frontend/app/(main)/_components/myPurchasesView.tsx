@@ -1,13 +1,18 @@
+import Link from "next/link";
 import { SignInButton } from "@clerk/nextjs";
 import Button from "@/components/button";
 import LinkTabs from "@/components/linkTabs";
+import { cancelEndsOn, isLive } from "@/components/purchases/format";
 import PurchaseList from "@/components/purchases/purchaseList";
+import SubscriptionActions from "@/components/purchases/subscriptionActions";
+import UnsupportedAddress from "@/components/purchases/unsupportedAddress";
 import { getMe } from "@/lib/api/auth/getMe";
 import {
     getMyPurchases,
     getMyPurchaseStorefronts,
     type PurchaseKind,
 } from "@/lib/api/purchases/getPurchases";
+import { cancelMySubscription, resumeMySubscription } from "@/lib/api/purchases/subscriptionActions";
 import PurchaseStorefrontFilter from "./purchaseStorefrontFilter";
 
 // Everything this account has bought, across every storefront. Signed in only:
@@ -85,6 +90,31 @@ async function SignedIn({
                 page={page}
                 hrefFor={(next) => purchasesHref(kind, storefront, next)}
                 showStorefront
+                // Addresses are kept per seller, so they are changed on the store's own page -
+                // which has nowhere to do it if the store doesn't ship.
+                subscriptionAside={(sub) =>
+                    isLive(sub) ? (
+                        <>
+                            {sub.storefront.shipping_countries.length > 0 && (
+                                <>
+                                    <UnsupportedAddress subscription={sub} />
+                                    <Link
+                                        href={`/${sub.storefront.slug}/purchases/subscriptions`}
+                                        className="self-start text-sm underline opacity-70 hover:opacity-100"
+                                    >
+                                        {sub.shipping_address ? "Change address" : "Add shipping address"}
+                                    </Link>
+                                </>
+                            )}
+                            <SubscriptionActions
+                                ending={sub.cancel_at_period_end}
+                                endsOn={cancelEndsOn(sub)}
+                                cancel={cancelMySubscription.bind(null, null, sub.id)}
+                                resume={resumeMySubscription.bind(null, null, sub.id)}
+                            />
+                        </>
+                    ) : null
+                }
             />
         </>
     );

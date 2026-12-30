@@ -18,6 +18,7 @@ export default function CustomerActions({
     const [pending, startTransition] = useTransition();
     const [armed, setArmed] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [removeFailed, setRemoveFailed] = useState(false);
 
     const run = (action: () => Promise<{ error: string } | null>) =>
         startTransition(async () => {
@@ -27,18 +28,40 @@ export default function CustomerActions({
             if (result) setError(result.error);
         });
 
+    const remove = () =>
+        run(async () => {
+            const result = await removeCustomer(storefrontSlug, customer.id);
+            setRemoveFailed(result !== null);
+            return result;
+        });
+
     const live = customer.seller_live_subscription_count;
 
     return (
         <div className="flex flex-col items-end gap-1">
             {customer.blocked_at ? (
-                <Button
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => run(() => unblockCustomer(storefrontSlug, customer.id))}
-                >
-                    {pending ? "Unblocking…" : "Unblock"}
-                </Button>
+                <div className="flex gap-2">
+                    {/* Blocking comes first, so a removal that failed part way leaves them
+                        blocked with something still open. */}
+                    {(removeFailed || live > 0) && (
+                        <Button disabled={pending} onClick={remove} className="bg-red-700 hover:bg-red-800">
+                            Finish removing
+                        </Button>
+                    )}
+                    <Button
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() =>
+                            run(async () => {
+                                const result = await unblockCustomer(storefrontSlug, customer.id);
+                                if (!result) setRemoveFailed(false);
+                                return result;
+                            })
+                        }
+                    >
+                        Unblock
+                    </Button>
+                </div>
             ) : armed ? (
                 <div className="flex flex-col items-end gap-1">
                     <p className="max-w-56 text-right text-xs text-stone-600">
@@ -52,7 +75,7 @@ export default function CustomerActions({
                         </Button>
                         <Button
                             disabled={pending}
-                            onClick={() => run(() => removeCustomer(storefrontSlug, customer.id))}
+                            onClick={remove}
                             className="bg-red-700 hover:bg-red-800"
                         >
                             {pending ? "Removing…" : "Confirm remove"}

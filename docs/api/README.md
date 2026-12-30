@@ -45,7 +45,7 @@ JavaScript. Next keeps them in httpOnly cookies and copies them into headers.
 | Clerk session | `Authorization: Bearer <jwt>` | signed-in users (sellers, and buyers who have an account) | `accounts/middleware.py` `ClerkAuthMiddleware` |
 | Guest cart token | `X-Public-Cart-ID: <43-char token>` | anyone with a cart they built signed out | `cart/views.py`, `cart/services.py` |
 | Checkout token | `X-Buyer-Session: <signed token>` | a buyer who verified their email at this seller for checkout | `accounts/buyer_session.py` `buyer_from_request` |
-| Purchases token | `X-Purchases-Session: <signed token>` | a guest who verified their email to read their history | `accounts/buyer_session.py` `purchases_buyer_from_request` |
+| Purchases token | `X-Purchases-Session: <signed token>` | a guest who verified their email to read their history, manage their addresses and change where a subscription ships | `accounts/buyer_session.py` `purchases_buyer_from_request` |
 
 **Default permission.** Every DRF view requires a signed-in user
 (`IsClerkAuthenticated`) unless this reference marks it **Public**. A missing token on a
@@ -182,9 +182,16 @@ what to do instead: unpublish the store, or mark the product inactive.
 | GET | `/billing/purchases/storefronts/` | signed in | [billing](billing.md#stores-i-have-bought-from) |
 | GET | `/storefronts/{slug}/purchases/orders/` | signed in or purchases token | [billing](billing.md#my-orders-at-one-store) |
 | GET | `/storefronts/{slug}/purchases/subscriptions/` | signed in or purchases token | [billing](billing.md#my-subscriptions-at-one-store) |
+| POST | `/billing/purchases/subscriptions/{id}/cancel/`, `…/resume/` | signed in | [billing](billing.md#cancel-or-resume-a-subscription) |
+| POST | `/storefronts/{slug}/purchases/subscriptions/{id}/cancel/`, `…/resume/` | signed in or purchases token | [billing](billing.md#cancel-or-resume-a-subscription) |
+| PATCH | `/storefronts/{slug}/purchases/subscriptions/{id}/address/` | signed in or purchases token | [billing](billing.md#change-a-subscriptions-address) |
+| GET, POST | `/storefronts/{slug}/addresses/` | signed in, checkout or purchases token | [billing](billing.md#shipping-addresses) |
+| PATCH, DELETE | `/storefronts/{slug}/addresses/{id}/` | signed in, checkout or purchases token | [billing](billing.md#shipping-addresses) |
+| POST | `/storefronts/{slug}/addresses/{id}/default/` | signed in, checkout or purchases token | [billing](billing.md#shipping-addresses) |
 | GET | `/storefronts/{slug}/dashboard/orders/` | owner | [billing](billing.md#seller-orders) |
 | GET | `/storefronts/{slug}/dashboard/subscriptions/` | owner | [billing](billing.md#seller-subscriptions) |
 | GET | `/storefronts/{slug}/dashboard/customers/` | owner | [billing](billing.md#seller-customers) |
+| POST | `/storefronts/{slug}/dashboard/subscriptions/{id}/cancel/` | owner | [billing](billing.md#cancel-one-subscription-as-the-seller) |
 | POST | `/storefronts/{slug}/dashboard/customers/{id}/remove/` | owner | [billing](billing.md#remove-a-customer) |
 | POST | `/storefronts/{slug}/dashboard/customers/{id}/unblock/` | owner | [billing](billing.md#unblock-a-customer) |
 | POST | `/webhooks/stripe/platform/` | Stripe signature | [billing](billing.md#stripe-platform-webhook) |

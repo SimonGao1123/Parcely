@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import Customer
-from billing.connect_api import _client
+from billing import stripe_checkout, subscription_actions
 from billing.models import (
     ENDED_SUBSCRIPTION_STATUSES,
     LIVE_SUBSCRIPTION_STATUSES,
@@ -31,8 +31,12 @@ from billing.serializers import (
     SellerPaymentSerializer,
     SellerSubscriptionSerializer,
 )
-from billing.views.purchases import payments_at, payments_for, subscriptions_for
-from billing.webhooks.payment_events import mark_subscription_ended
+from billing.views.purchases import (
+    act_on_subscription,
+    payments_at,
+    payments_for,
+    subscriptions_for,
+)
 from store.models import StoreFront
 
 logger = logging.getLogger(__name__)
@@ -129,7 +133,7 @@ def _customer_response(storefront, customer_id):
 
 
 class RemoveCustomerAPIView(APIView):
-    """Cancel a buyer's live subscriptions and refuse them at checkout.
+    """Cancel a buyer's subscriptions, close their open checkouts and refuse new ones.
 
     Not a delete - payments, orders and subscriptions PROTECT the row, and the seller's
     records need it. Covers every storefront the seller owns, because a Customer is per
@@ -142,54 +146,61 @@ class RemoveCustomerAPIView(APIView):
             Customer, pk=kwargs["customer_id"], seller=request.user
         )
 
-        # Blocked before cancelling, so a checkout cannot start while the loop runs.
+        # Blocked first, so a checkout cannot start while the rest runs.
         if customer.blocked_at is None:
             Customer.objects.filter(pk=customer.pk).update(blocked_at=timezone.now())
 
+        # Sessions first, so one paid at this moment is more likely to be a subscription we
+        # know about by the time those are cancelled. The webhook catches the rest.
         account_id = request.user.stripe_account_id
+        try:
+            finished = not stripe_checkout.expire_open_sessions(customer, account_id)
+        except stripe.StripeError:
+            logger.warning("Could not list open sessions for customer %s", customer.pk)
+            finished = False
+
+        # Everything not over, rather than only the live ones: a paused or incomplete
+        # subscription can still start charging.
         subscription_ids = (
-            Subscription.objects.filter(
-                customer=customer, status__in=LIVE_SUBSCRIPTION_STATUSES
-            )
+            Subscription.objects.filter(customer=customer)
+            .exclude(status__in=ENDED_SUBSCRIPTION_STATUSES)
             .values_list("stripe_subscription_id", flat=True)
             .distinct()
         )
-
-        failed = []
         for subscription_id in subscription_ids:
-            try:
-                stripe_sub = _client.v1.subscriptions.cancel(
-                    subscription_id, {}, {"stripe_account": account_id}
-                )
-            except stripe.InvalidRequestError:
-                # Most often already cancelled at Stripe, with our row not yet told.
-                # Copy Stripe's answer if it is terminal; otherwise it really failed.
-                try:
-                    stripe_sub = _client.v1.subscriptions.retrieve(
-                        subscription_id, {}, {"stripe_account": account_id}
-                    )
-                except stripe.StripeError:
-                    stripe_sub = None
-                if stripe_sub is None or stripe_sub.status not in ENDED_SUBSCRIPTION_STATUSES:
-                    logger.warning("Could not cancel %s", subscription_id)
-                    failed.append(subscription_id)
-                    continue
-            except stripe.StripeError:
-                logger.warning("Could not cancel %s", subscription_id)
-                failed.append(subscription_id)
-                continue
-            # Written now rather than left to customer.subscription.deleted, so the seller
-            # sees the result. The webhook writes the same values when it lands.
-            mark_subscription_ended(stripe_sub)
+            finished = subscription_actions.end_now(subscription_id, account_id) and finished
 
-        if failed:
-            # The block stands and the cancelled ones stay cancelled. Running it again only
-            # touches the subscriptions still live, so a retry finishes the job.
+        if not finished:
+            # The block stands and whatever was closed stays closed. Running it again only
+            # touches what is left, so a retry finishes the job.
             return Response(
-                {"detail": f"Blocked, but {len(failed)} subscription(s) could not be cancelled. Try again."},
+                {
+                    "detail": "Blocked, but some subscriptions or open checkouts could not "
+                    "be cancelled. Try again."
+                },
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         return _customer_response(storefront, customer.pk)
+
+
+class CancelSubscriptionAPIView(APIView):
+    """End one subscription without blocking the buyer or touching their others.
+
+    It runs to the end of what they paid for, and until then they can still resume it. A
+    seller who wants someone gone removes the customer instead. There is no resume here: it
+    would let a seller restart charges on a buyer who had cancelled.
+    """
+
+    def post(self, request, *args, **kwargs):
+        storefront = _owned_storefront(request, kwargs)
+        subscriptions = subscriptions_for(
+            Customer.objects.filter(seller=request.user)
+        ).filter(product__storefront=storefront).select_related("customer__seller")
+        subscription = get_object_or_404(subscriptions, pk=kwargs["subscription_id"])
+        error = act_on_subscription(subscription_actions.cancel, subscription)
+        return error or Response(
+            SellerSubscriptionSerializer(subscriptions.get(pk=subscription.pk)).data
+        )
 
 
 class UnblockCustomerAPIView(APIView):
