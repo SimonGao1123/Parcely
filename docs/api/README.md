@@ -184,11 +184,14 @@ what to do instead: unpublish the store, or mark the product inactive.
 | GET | `/storefronts/{slug}/purchases/subscriptions/` | signed in or purchases token | [billing](billing.md#my-subscriptions-at-one-store) |
 | POST | `/billing/purchases/subscriptions/{id}/cancel/`, `…/resume/` | signed in | [billing](billing.md#cancel-or-resume-a-subscription) |
 | POST | `/storefronts/{slug}/purchases/subscriptions/{id}/cancel/`, `…/resume/` | signed in or purchases token | [billing](billing.md#cancel-or-resume-a-subscription) |
+| POST | `/billing/purchases/subscriptions/{id}/card/` | signed in | [billing](billing.md#change-a-subscriptions-card) |
+| POST | `/storefronts/{slug}/purchases/subscriptions/{id}/card/` | signed in or purchases token | [billing](billing.md#change-a-subscriptions-card) |
 | PATCH | `/storefronts/{slug}/purchases/subscriptions/{id}/address/` | signed in or purchases token | [billing](billing.md#change-a-subscriptions-address) |
 | GET, POST | `/storefronts/{slug}/addresses/` | signed in, checkout or purchases token | [billing](billing.md#shipping-addresses) |
 | PATCH, DELETE | `/storefronts/{slug}/addresses/{id}/` | signed in, checkout or purchases token | [billing](billing.md#shipping-addresses) |
 | POST | `/storefronts/{slug}/addresses/{id}/default/` | signed in, checkout or purchases token | [billing](billing.md#shipping-addresses) |
 | GET | `/storefronts/{slug}/dashboard/orders/` | owner | [billing](billing.md#seller-orders) |
+| POST | `/storefronts/{slug}/dashboard/orders/{id}/refund/` | owner | [billing](billing.md#refund-an-order) |
 | GET | `/storefronts/{slug}/dashboard/subscriptions/` | owner | [billing](billing.md#seller-subscriptions) |
 | GET | `/storefronts/{slug}/dashboard/customers/` | owner | [billing](billing.md#seller-customers) |
 | POST | `/storefronts/{slug}/dashboard/subscriptions/{id}/cancel/` | owner | [billing](billing.md#cancel-one-subscription-as-the-seller) |

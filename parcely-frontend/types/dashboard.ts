@@ -2,7 +2,14 @@ import type { PurchasedSubscription, Receipt } from "@/types/purchases";
 
 export type CustomerRef = { id: number; email: string };
 
-export type SellerReceipt = Receipt & { customer: CustomerRef };
+// The dispute fields are the seller's alone. The status is Stripe's own, null if there never
+// was one.
+export type SellerReceipt = Receipt & {
+    customer: CustomerRef;
+    dispute_status: string | null;
+    dispute_due_by: string | null;
+    stripe_url: string | null; // null for a $0 trial, which has no payment in Stripe
+};
 export type SellerSubscription = PurchasedSubscription & { customer: CustomerRef };
 
 // Mirrors SellerCustomerSerializer. The counts are for this storefront, except

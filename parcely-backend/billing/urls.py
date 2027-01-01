@@ -29,6 +29,11 @@ urlpatterns = [
         name='my-subscription-resume',
     ),
     path(
+        'purchases/subscriptions/<int:subscription_id>/card/',
+        MySubscriptionActionAPIView.as_view(act=subscription_actions.change_card),
+        name='my-subscription-card',
+    ),
+    path(
         'purchases/storefronts/',
         MyPurchasedStorefrontsAPIView.as_view(),
         name='my-purchases-storefronts',

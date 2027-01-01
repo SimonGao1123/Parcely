@@ -4,6 +4,7 @@ import Button from "@/components/button";
 import LinkTabs from "@/components/linkTabs";
 import { cancelEndsOn, isLive } from "@/components/purchases/format";
 import PurchaseList from "@/components/purchases/purchaseList";
+import CardUpdatedNote from "@/components/purchases/cardUpdatedNote";
 import SubscriptionActions from "@/components/purchases/subscriptionActions";
 import UnsupportedAddress from "@/components/purchases/unsupportedAddress";
 import { getMe } from "@/lib/api/auth/getMe";
@@ -12,7 +13,7 @@ import {
     getMyPurchaseStorefronts,
     type PurchaseKind,
 } from "@/lib/api/purchases/getPurchases";
-import { cancelMySubscription, resumeMySubscription } from "@/lib/api/purchases/subscriptionActions";
+import { cancelMySubscription, resumeMySubscription, updateMyCard } from "@/lib/api/purchases/subscriptionActions";
 import PurchaseStorefrontFilter from "./purchaseStorefrontFilter";
 
 // Everything this account has bought, across every storefront. Signed in only:
@@ -22,9 +23,12 @@ export default async function MyPurchasesView({
     kind,
     page,
     storefront,
+    cardUpdated = false,
 }: {
     kind: PurchaseKind;
     page: number;
+    // Back from giving a new card on Stripe's page.
+    cardUpdated?: boolean;
     // A storefront slug from ?storefront=, narrowing both tabs to that one store.
     storefront: string | null;
 }) {
@@ -33,6 +37,7 @@ export default async function MyPurchasesView({
     return (
         <main className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-6 py-10 text-stone-800">
             <h1 className="text-2xl font-semibold">Purchases</h1>
+            {me && cardUpdated && <CardUpdatedNote />}
             {me ? <SignedIn kind={kind} page={page} storefront={storefront} /> : <SignedOut />}
         </main>
     );
@@ -111,6 +116,7 @@ async function SignedIn({
                                 endsOn={cancelEndsOn(sub)}
                                 cancel={cancelMySubscription.bind(null, null, sub.id)}
                                 resume={resumeMySubscription.bind(null, null, sub.id)}
+                                updateCard={updateMyCard.bind(null, null, sub.id)}
                             />
                         </>
                     ) : null

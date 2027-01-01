@@ -43,6 +43,7 @@ to the account's address.
   "id": 41,
   "created_at": "2026-12-01T10:00:00Z",
   "amount_cents": 3000,
+  "refunded_cents": 0,
   "currency": "usd",
   "card_brand": "visa",
   "card_last4": "4242",
@@ -60,6 +61,8 @@ to the account's address.
 
 - `kind` is `"one_time"` (a cart checkout) or `"subscription"` (an invoice: the first
   charge or a renewal).
+- `refunded_cents` is how much has gone back so far, including a refund Stripe hasn't sent
+  yet. It drops again if the bank rejects a refund.
 - Names and prices on `orders` are **snapshots** from purchase time.
 - `storefront` comes from the first line, and is `null` if no line could be resolved.
 - `card_*` is `null` for $0 trial invoices. Paid without a card, `card_brand` is Stripe's
@@ -110,6 +113,10 @@ is the one on the most recent payment.
 `SellerPaymentSerializer` and `SellerSubscriptionSerializer` are the same shapes with
 `"customer": {"id": 12, "email": "buyer@example.com"}` added.
 
+The seller's payment also has `dispute_status` (Stripe's value, or `null` if never disputed),
+`dispute_due_by` (when a response is due) and `stripe_url` (the payment in their Stripe
+Dashboard, `null` for a $0 trial). Buyers never get these.
+
 ### SellerCustomer
 
 ```json
@@ -126,7 +133,8 @@ is the one on the most recent payment.
 ```
 
 The counts cover **this storefront only**, except `seller_live_subscription_count`, which
-covers every storefront the seller owns. That's how many subscriptions
+covers every storefront the seller owns. `total_spent_cents` leaves out refunds and lost
+disputes. The seller-wide count is how many subscriptions
 [Remove](#remove-a-customer) would cancel.
 
 ---
@@ -602,6 +610,22 @@ The first pair also works for a store that has gone back to draft. The second do
 
 ---
 
+## Change a subscription's card
+
+| | |
+|---|---|
+| **URL** | `POST /billing/purchases/subscriptions/{id}/card/`, any store<br>`POST /storefronts/{slug}/purchases/subscriptions/{id}/card/`, one store |
+| **Auth**, **View**, **Errors** | as for [cancel and resume](#cancel-or-resume-a-subscription), and a blocked buyer gets the 403 |
+| **Called from** | `lib/api/purchases/subscriptionActions.ts` `updateMyCard` ← `components/purchases/subscriptionActions.tsx` |
+
+What it does: opens a Stripe page that saves a card without charging it. The webhook then
+puts the card on this one subscription. If it is overdue, the latest invoice is paid with the
+new card straight away, because Stripe doesn't retry just because the card changed.
+
+**Request**: no body. **Response**: `200` `{"url": "https://checkout.stripe.com/…"}`.
+
+---
+
 ## Shipping addresses
 
 | | |
@@ -665,6 +689,37 @@ Newest first, paginated.
 **Response**: `200`, paginated [SellerPayment](#seller-variants).
 
 **Errors**: `404` not your storefront.
+
+---
+
+## Refund an order
+
+| | |
+|---|---|
+| **URL** | `POST /storefronts/{slug}/dashboard/orders/{payment_id}/refund/` |
+| **Auth** | Owner, and the payment must be at this storefront |
+| **Headers** | `Authorization` |
+| **View** | `billing/views/dashboard.py` `RefundPaymentAPIView`; the Stripe calls are in `billing/reversals.py` |
+| **Called from** | `lib/api/dashboard/refundPayment.ts` ← `app/(storefront)/_components/editor/orders/refundAction.tsx` |
+
+What it does: sends some or all of a payment back, out of the seller's Stripe balance. It
+doesn't cancel a subscription.
+
+**Request**: `{"amount_cents": 500, "refunded_cents": 0}`. `refunded_cents` is what the page
+showed as refunded already. If Stripe says otherwise the refund is refused, so a repeated
+request can't send the money twice.
+
+**Response**: `200` the seller's [Payment](#payment-a-receipt) plus `"pending"`, which is
+`true` when Stripe is holding the refund until the seller's balance covers it.
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 400 | field errors, or `{"detail": …}` | amount missing, under 1 or more than what is left; or a $0 payment |
+| 404 | | not your storefront or payment |
+| 409 | `{"detail": …}` | `refunded_cents` is out of date, the payment is disputed (open or lost), or Stripe refused |
+| 502 | `{"detail": "Could not reach the payment provider. Try again."}` | Stripe error; safe to retry |
 
 ---
 
@@ -822,7 +877,7 @@ account, so one seller can't write against another's customers.
 
 | Event | Effect |
 |---|---|
-| `checkout.session.completed` | payment mode: `Payment` with the address from `metadata.shipping_address_id` + one `Order` per line, cart emptied. Subscription mode: sync the `Subscription`, release the seat, and cancel it if the seller has blocked the buyer. Skipped while the payment is still pending. |
+| `checkout.session.completed` | payment mode: `Payment` with the address from `metadata.shipping_address_id` + one `Order` per line, cart emptied. Subscription mode: sync the `Subscription`, release the seat, and cancel it if the seller has blocked the buyer. Setup mode: put the new card on the subscription and pay its latest invoice if overdue. Skipped while the payment is still pending. |
 | `checkout.session.async_payment_succeeded` | same as completed. Deduplicated on `cs_`. |
 | `checkout.session.async_payment_failed` | keeps the cart for a retry and clears its stored session id, so the next checkout starts a new session instead of answering "still being processed" |
 | `checkout.session.expired` | release the seat; unlink the session from the cart |
@@ -830,6 +885,7 @@ account, so one seller can't write against another's customers.
 | `invoice.payment_failed` | re-sync the subscription (→ `past_due` / `unpaid`). No `Payment`. |
 | `customer.subscription.created` / `.updated` | fetch the subscription from Stripe, then sync status, period end, trial and `cancel_at_period_end`. The address is set from metadata when the row is first written and never synced after. |
 | `customer.subscription.deleted` | mark canceled with `ended_at`. Rows are never deleted. |
+| `refund.created` / `.updated` / `.failed`, `charge.dispute.created` / `.updated` / `.closed` | read the payment's refunds and latest dispute from Stripe and copy them onto the `Payment`. Ignored if the payment isn't one of ours. |
 
 **Response**: as for the platform webhook.
 

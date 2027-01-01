@@ -12,9 +12,10 @@ BUYER_SESSION_MAX_AGE = 60 * 60
 BUYER_SESSION_HEADER = "X-Buyer-Session"
 
 # The purchases scope reads a buyer's own history at one seller, manages their saved
-# addresses there, and cancels, resumes or changes where a live subscription ships. The
-# checkout token can do none of that to a subscription. Swapping a card from the buyer side
-# would still need a fresh code. It is the same OTP, signed under a different salt rather than tagged in the
+# addresses there, and cancels, resumes, or changes the address or card of a live
+# subscription. The checkout token can do none of that to a subscription. A new card is
+# typed on Stripe's page and the old one is never shown, so misusing this could only pay
+# for someone else's subscription. It is the same OTP, signed under a different salt rather than tagged in the
 # payload, so a forgotten scope check fails the signature instead of letting a
 # checkout token read history or a history token check out.
 CHECKOUT_SCOPE = "checkout"

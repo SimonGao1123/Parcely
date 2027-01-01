@@ -1,6 +1,7 @@
 'use server'
 
 import { refresh } from "next/cache";
+import { redirect } from "next/navigation";
 import { apiFetch } from "../../api.server";
 import { buyerHeaders, clearBuyerCookie } from "../checkout/buyerSession";
 import { errorFrom } from "../formatErrors";
@@ -12,8 +13,8 @@ type Failure = { error: string };
 async function act(
     storefrontSlug: string | null,
     subscriptionId: number,
-    action: "cancel" | "resume",
-): Promise<Failure | null> {
+    action: "cancel" | "resume" | "card",
+): Promise<Response | Failure> {
     const path = `purchases/subscriptions/${subscriptionId}/${action}/`;
     const response =
         storefrontSlug === null
@@ -33,16 +34,27 @@ async function act(
 
     // On failure too: it can mean the subscription has ended since the page loaded.
     refresh();
-    if (!response.ok) return { error: await errorFrom(response, `Could not ${action}. Try again.`) };
-    return null;
+    if (!response.ok) return { error: await errorFrom(response, "Could not do that. Try again.") };
+    return response;
 }
 
 // Ends when the paid period or trial does, or right away if a payment is overdue.
 export async function cancelMySubscription(storefrontSlug: string | null, subscriptionId: number) {
-    return act(storefrontSlug, subscriptionId, "cancel");
+    const result = await act(storefrontSlug, subscriptionId, "cancel");
+    return "error" in result ? result : null;
 }
 
 // Undoes a cancel that hasn't taken effect yet. Nothing is charged until it next renews.
 export async function resumeMySubscription(storefrontSlug: string | null, subscriptionId: number) {
-    return act(storefrontSlug, subscriptionId, "resume");
+    const result = await act(storefrontSlug, subscriptionId, "resume");
+    return "error" in result ? result : null;
+}
+
+// Leaves for Stripe's page, where the card is entered. An overdue payment is tried again as
+// soon as it is saved.
+export async function updateMyCard(storefrontSlug: string | null, subscriptionId: number) {
+    const result = await act(storefrontSlug, subscriptionId, "card");
+    if ("error" in result) return result;
+    const { url } = await result.json();
+    redirect(url);
 }

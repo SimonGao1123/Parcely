@@ -43,6 +43,11 @@ urlpatterns = [
         StoreSubscriptionActionAPIView.as_view(act=subscription_actions.resume),
         name='store-subscription-resume',
     ),
+    path(
+        'purchases/subscriptions/<int:subscription_id>/card/',
+        StoreSubscriptionActionAPIView.as_view(act=subscription_actions.change_card),
+        name='store-subscription-card',
+    ),
     path('purchases/orders/', StorePaymentsAPIView.as_view(), name='store-purchases-orders'),
     path(
         'purchases/subscriptions/',
@@ -50,6 +55,11 @@ urlpatterns = [
         name='store-purchases-subscriptions',
     ),
     path('dashboard/orders/', dashboard.StoreOrdersAPIView.as_view(), name='dashboard-orders'),
+    path(
+        'dashboard/orders/<int:payment_id>/refund/',
+        dashboard.RefundPaymentAPIView.as_view(),
+        name='dashboard-order-refund',
+    ),
     path(
         'dashboard/subscriptions/',
         dashboard.StoreSubscriptionsAPIView.as_view(),

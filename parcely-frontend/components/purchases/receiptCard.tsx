@@ -5,8 +5,8 @@ import { cardLabel, formatDate } from "./format";
 import ShipsTo from "./shipsTo";
 import StatusBadge from "./statusBadge";
 
-// One payment and the lines it paid for. There is no status to show beyond Paid:
-// a Payment row only exists once money has moved.
+// One payment and the lines it paid for. It was always paid - a Payment
+// row only exists once money has moved - so the status is how much has gone back since.
 export default function ReceiptCard({
     receipt,
     showStorefront = false,
@@ -18,6 +18,13 @@ export default function ReceiptCard({
 }) {
     const card = cardLabel(receipt.card_brand, receipt.card_last4);
 
+    const refund =
+        receipt.refunded_cents === 0
+            ? null
+            : receipt.refunded_cents >= receipt.amount_cents
+              ? "Refunded"
+              : "Partly refunded";
+
     return (
         <li className="flex flex-col gap-2 rounded-lg border border-current/15 px-4 py-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -28,7 +35,7 @@ export default function ReceiptCard({
                     </span>
                 </div>
                 <div className="flex items-center gap-2">
-                    <StatusBadge label="Paid" tone="good" />
+                    <StatusBadge label={refund ?? "Paid"} tone={refund ? "muted" : "good"} />
                     <span className="font-semibold">
                         {formatPrice(receipt.amount_cents, receipt.currency)}
                     </span>
@@ -58,6 +65,7 @@ export default function ReceiptCard({
                     </Link>
                 )}
                 {card && <span>{card}</span>}
+                {refund && <span>{formatPrice(receipt.refunded_cents, receipt.currency)} refunded</span>}
             </div>
 
             {receipt.shipping_address && <ShipsTo address={receipt.shipping_address} />}

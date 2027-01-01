@@ -42,7 +42,8 @@ export default function SubscriptionCard({
                     </Link>
                 )}
                 {timeline && <span>{timeline}</span>}
-                {card && <span>{card}</span>}
+                {/* From the last payment, so a card changed since doesn't show until it is used. */}
+                {card && <span>Last paid with {card}</span>}
             </div>
 
             {subscription.shipping_address && <ShipsTo address={subscription.shipping_address} />}

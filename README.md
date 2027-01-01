@@ -43,12 +43,11 @@ docs/api/           API reference: one file per Django app, kept current with th
 - **Purchases:** buyers see their orders and subscriptions across all stores (signed in,
   with a store filter) or per store (signed in, or a guest with a code). They can cancel a
   subscription and resume it before it ends.
-- **Seller dashboard:** orders, subscriptions and customers per storefront. Cancel
-  one subscription, remove a buyer (block plus cancel) or unblock them.
+- **Seller dashboard:** orders, subscriptions and customers per storefront. Refund
+  an order, see disputes, cancel one subscription, remove a buyer (block plus cancel) or unblock them.
 
-The open gaps are listed in `STRIPE.md` §8. The largest: buyers can't change
-their card, there are no refunds, no real email provider, no rate limiting, and automated
-tests cover only billing.
+The open gaps are listed in `STRIPE.md` §8. The largest: no real
+email provider, no rate limiting, and automated tests cover only billing.
 
 ## Running locally
 

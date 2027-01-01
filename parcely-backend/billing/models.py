@@ -110,9 +110,10 @@ class Payment(TimestampedModel):
     cs_ and in_ never appear together: a subscription-mode Payment is written by
     invoice.paid, and an Invoice does not name the session that started it.
 
-    There is no status column. A failed renewal would have to carry the same
+    There is no paid/failed status. A failed renewal would have to carry the same
     stripe_invoice_id as the successful retry that follows it, colliding with the
-    unique index; failures are legible from StripeEvent and Subscription.status.
+    unique index; failures are legible from StripeEvent and Subscription.status. Money
+    going back is recorded, though: see refunded_cents and dispute_status.
     """
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name="payments")
 
@@ -130,6 +131,13 @@ class Payment(TimestampedModel):
     # holds up fulfilment.
     card_brand = models.CharField(max_length=32, null=True, blank=True)
     card_last4 = models.CharField(max_length=4, null=True, blank=True)
+
+    # What has gone back to the buyer, and where a dispute stands. Written only by
+    # billing.reversals, which copies Stripe's current answer. dispute_status is Stripe's
+    # value as is, and null when the payment was never disputed.
+    refunded_cents = models.PositiveIntegerField(default=0)
+    dispute_status = models.CharField(max_length=32, null=True, blank=True)
+    dispute_due_by = models.DateTimeField(null=True, blank=True)
 
     # Where this payment's orders ship. Fixed once written, unlike the subscription's own,
     # which each new invoice copies from. Null when the storefront did not ship.

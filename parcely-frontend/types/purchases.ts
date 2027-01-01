@@ -20,12 +20,13 @@ export type OrderLine = {
     unit_price_cents: number;
 };
 
-// Mirrors PaymentSerializer - one movement of money. There is no status: a
-// Payment row only exists once money has moved.
+// Mirrors PaymentSerializer - one movement of money. A Payment row only
+// exists once money has moved, so all that can change after is how much went back.
 export type Receipt = {
     id: number;
     created_at: string;
     amount_cents: number;
+    refunded_cents: number;
     currency: Currency;
     card_brand: string | null;
     card_last4: string | null;

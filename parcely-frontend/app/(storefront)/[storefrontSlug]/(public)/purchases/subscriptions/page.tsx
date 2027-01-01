@@ -6,8 +6,15 @@ export default async function StoreSubscriptionsPage({
     searchParams,
 }: {
     params: Promise<{ storefrontSlug: string }>;
-    searchParams: Promise<{ page?: string | string[] }>;
+    searchParams: Promise<{ page?: string | string[]; card?: string | string[] }>;
 }) {
     const [{ storefrontSlug }, query] = await Promise.all([params, searchParams]);
-    return <StorePurchasesView storefrontSlug={storefrontSlug} kind="subscriptions" page={pageParam(query.page)} />;
+    return (
+        <StorePurchasesView
+            storefrontSlug={storefrontSlug}
+            kind="subscriptions"
+            page={pageParam(query.page)}
+            cardUpdated={query.card === "updated"}
+        />
+    );
 }

@@ -7,12 +7,13 @@ import Button from "@/components/button";
 import LinkTabs from "@/components/linkTabs";
 import { cancelEndsOn, isLive } from "@/components/purchases/format";
 import PurchaseList from "@/components/purchases/purchaseList";
+import CardUpdatedNote from "@/components/purchases/cardUpdatedNote";
 import SubscriptionActions from "@/components/purchases/subscriptionActions";
 import UnsupportedAddress from "@/components/purchases/unsupportedAddress";
 import { getAddresses } from "@/lib/api/addresses/getAddresses";
 import { getMe } from "@/lib/api/auth/getMe";
 import { getStorePurchases, type PurchaseKind } from "@/lib/api/purchases/getPurchases";
-import { cancelMySubscription, resumeMySubscription } from "@/lib/api/purchases/subscriptionActions";
+import { cancelMySubscription, resumeMySubscription, updateMyCard } from "@/lib/api/purchases/subscriptionActions";
 import { getStorefrontDetails } from "@/lib/api/storefront/getStorefrontDetails";
 import type { AddressBookData } from "@/types/address";
 import SignOutPurchasesButton from "./signOutPurchasesButton";
@@ -24,10 +25,13 @@ export default async function StorePurchasesView({
     storefrontSlug,
     kind,
     page,
+    cardUpdated = false,
 }: {
     storefrontSlug: string;
     kind: PurchaseKind | "addresses";
     page: number;
+    // Back from giving a new card on Stripe's page.
+    cardUpdated?: boolean;
 }) {
     const [storefront, me, data] = await Promise.all([
         getStorefrontDetails(storefrontSlug),
@@ -101,6 +105,7 @@ export default async function StorePurchasesView({
                             <SignOutPurchasesButton storefrontSlug={storefrontSlug} />
                         )}
                     </div>
+                    {cardUpdated && <CardUpdatedNote />}
                     {kind === "addresses" &&
                         (book ? (
                             <AddressBook {...book} />
@@ -134,6 +139,7 @@ export default async function StorePurchasesView({
                                             endsOn={cancelEndsOn(sub)}
                                             cancel={cancelMySubscription.bind(null, storefrontSlug, sub.id)}
                                             resume={resumeMySubscription.bind(null, storefrontSlug, sub.id)}
+                                            updateCard={updateMyCard.bind(null, storefrontSlug, sub.id)}
                                         />
                                     </>
                                 ) : null

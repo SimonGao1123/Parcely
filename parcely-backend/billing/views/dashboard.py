@@ -9,7 +9,7 @@ the project default permission.
 import logging
 
 import stripe
-from django.db.models import Count, Exists, IntegerField, OuterRef, Q, Subquery, Sum
+from django.db.models import Case, Count, Exists, F, IntegerField, OuterRef, Q, Subquery, Sum, When
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import Customer
-from billing import stripe_checkout, subscription_actions
+from billing import reversals, stripe_checkout, subscription_actions
 from billing.models import (
     ENDED_SUBSCRIPTION_STATUSES,
     LIVE_SUBSCRIPTION_STATUSES,
@@ -27,6 +27,7 @@ from billing.models import (
     Subscription,
 )
 from billing.serializers import (
+    RefundRequestSerializer,
     SellerCustomerSerializer,
     SellerPaymentSerializer,
     SellerSubscriptionSerializer,
@@ -55,7 +56,49 @@ class StoreOrdersAPIView(generics.ListAPIView):
         storefront = _owned_storefront(self.request, self.kwargs)
         return payments_at(
             payments_for(Customer.objects.filter(seller=storefront.owner_id)), storefront
-        ).select_related("customer")
+        ).select_related("customer__seller")
+
+
+class RefundPaymentAPIView(APIView):
+    """Send some or all of one payment back to the buyer.
+
+    Subscriptions are untouched: refunding a renewal does not stop the next one.
+    """
+
+    def post(self, request, *args, **kwargs):
+        storefront = _owned_storefront(request, kwargs)
+        payments = payments_at(
+            payments_for(Customer.objects.filter(seller=request.user)), storefront
+        ).select_related("customer__seller")
+        payment = get_object_or_404(payments, pk=kwargs["payment_id"])
+        wanted = RefundRequestSerializer(data=request.data)
+        wanted.is_valid(raise_exception=True)
+
+        try:
+            pending = reversals.refund(
+                payment,
+                wanted.validated_data["amount_cents"],
+                wanted.validated_data["refunded_cents"],
+            )
+        except reversals.RefundConflict as problem:
+            return Response({"detail": str(problem)}, status=status.HTTP_409_CONFLICT)
+        except reversals.RefundRefused as problem:
+            return Response({"detail": str(problem)}, status=status.HTTP_400_BAD_REQUEST)
+        except stripe.InvalidRequestError as problem:
+            logger.warning("Stripe refused a refund of payment %s: %s", payment.pk, problem)
+            return Response(
+                {"detail": "Stripe won't refund this payment. Check it in Stripe."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except stripe.StripeError:
+            logger.warning("Could not refund payment %s", payment.pk)
+            return Response(
+                {"detail": "Could not reach the payment provider. Try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response(
+            {**SellerPaymentSerializer(payments.get(pk=payment.pk)).data, "pending": pending}
+        )
 
 
 class StoreSubscriptionsAPIView(generics.ListAPIView):
@@ -107,7 +150,13 @@ def _customers_of(storefront):
                 Subquery(
                     store_payments.order_by()
                     .values("customer")
-                    .annotate(total=Sum("amount_cents"))
+                    .annotate(total=Sum(
+                        # What the seller has kept. A lost dispute took all of it back.
+                        Case(
+                            When(dispute_status="lost", then=0),
+                            default=F("amount_cents") - F("refunded_cents"),
+                        )
+                    ))
                     .values("total"),
                     output_field=IntegerField(),
                 ),

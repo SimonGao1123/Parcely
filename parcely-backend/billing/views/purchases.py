@@ -250,9 +250,12 @@ class SubscriptionAddressAPIView(APIView):
 
 
 def act_on_subscription(act, subscription) -> Response | None:
-    """Run subscription_actions.cancel or .resume. An error response, or None if it worked."""
+    """Run one of subscription_actions. An error, or what the action itself answers with.
+
+    None when it only changed the subscription, which the caller then sends back.
+    """
     try:
-        act(subscription)
+        answer = act(subscription)
     except subscription_actions.SubscriptionEnded:
         return Response(
             {"detail": "This subscription has ended."}, status=status.HTTP_409_CONFLICT
@@ -267,13 +270,13 @@ def act_on_subscription(act, subscription) -> Response | None:
             {"detail": "Could not reach the payment provider. Try again."},
             status=status.HTTP_502_BAD_GATEWAY,
         )
-    return None
+    return None if answer is None else Response(answer)
 
 
 class MySubscriptionActionAPIView(APIView):
-    """Cancel or resume one of the signed-in buyer's subscriptions, at any store.
+    """Cancel, resume or change the card on one of the signed-in buyer's subscriptions.
 
-    Not limited to published storefronts: a store going back to draft must not leave its
+    At any store, published or not: a store going back to draft must not leave its
     subscribers unable to stop paying. `act` is set by the route.
     """
 
@@ -292,8 +295,8 @@ class MySubscriptionActionAPIView(APIView):
         subscription = get_object_or_404(
             subscriptions.select_related("customer__seller"), pk=kwargs["subscription_id"]
         )
-        error = act_on_subscription(self.act, subscription)
-        return error or Response(
+        answer = act_on_subscription(self.act, subscription)
+        return answer or Response(
             SubscriptionSerializer(subscriptions.get(pk=subscription.pk)).data
         )
 

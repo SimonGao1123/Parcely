@@ -5,7 +5,7 @@ import Button from "@/components/button";
 
 type Action = () => Promise<{ error: string } | null>;
 
-// Cancel, and for the buyer Resume, on one live subscription. The page supplies the
+// Cancel, and for the buyer Resume and Update card, on one live subscription. The page supplies the
 // actions already bound to it, so the buyer's pages and the seller's dashboard share this.
 //
 // Cancel is two presses, like removing a customer, and says what it will do first.
@@ -15,6 +15,7 @@ export default function SubscriptionActions({
     note,
     cancel,
     resume,
+    updateCard,
 }: {
     // Already cancelled and running out its time.
     ending: boolean;
@@ -26,6 +27,8 @@ export default function SubscriptionActions({
     cancel: Action;
     // Left out for the seller, who must not restart charges on a buyer who cancelled.
     resume?: Action;
+    // The buyer's too. Leaves for Stripe's page, so returning at all means it failed.
+    updateCard?: Action;
 }) {
     const [pending, startTransition] = useTransition();
     const [armed, setArmed] = useState(false);
@@ -45,6 +48,12 @@ export default function SubscriptionActions({
 
     return (
         <div className="flex flex-col gap-2">
+            {/* Not once it is ending, when there is nothing left to pay. */}
+            {updateCard && !ending && (
+                <Button variant="unstyled" disabled={pending} onClick={() => run(updateCard)} className={link}>
+                    Update card
+                </Button>
+            )}
             {ending && resume ? (
                 <Button variant="unstyled" disabled={pending} onClick={() => run(resume)} className={link}>
                     {pending ? "Resuming…" : "Resume subscription"}

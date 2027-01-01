@@ -58,7 +58,7 @@ def ensure_stripe_customer(customer, storefront) -> str:
 
 
 class BuyerBlocked(Exception):
-    """The seller removed this buyer while their session was being created."""
+    """The seller removed this buyer, so nothing here may start charging them."""
 
 
 def _create(*, customer, storefront, params, idempotency_key=None):
@@ -272,6 +272,31 @@ def retire_session(session_id, storefront) -> None:
         raise SessionPending()
     if session.status == "open":
         expire_session(session_id, storefront)
+
+
+def card_session(subscription):
+    """Where a buyer gives a new card for a subscription. Nothing is charged on the page.
+
+    The webhook puts the card on the subscription, and pays what is overdue.
+    """
+    storefront = subscription.product.storefront
+    # A draft store has no public page to come back to.
+    store = "" if storefront.is_draft else f"/{storefront.slug}"
+    back = f"{settings.FRONTEND_URL}{store}/purchases/subscriptions"
+    return _create(
+        customer=subscription.customer,
+        storefront=storefront,
+        params={
+            "mode": "setup",
+            "currency": subscription.currency,
+            "success_url": f"{back}?card=updated",
+            "cancel_url": back,
+            "metadata": {
+                "customer_id": str(subscription.customer_id),
+                "subscription_id": subscription.stripe_subscription_id,
+            },
+        },
+    )
 
 
 def create_subscription_session(*, customer, plan, storefront, reservation):

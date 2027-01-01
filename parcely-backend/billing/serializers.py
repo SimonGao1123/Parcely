@@ -2,6 +2,7 @@
 seller's dashboard. Nothing here writes: every row is the webhook's to create.
 """
 
+from django.conf import settings
 from rest_framework import serializers
 
 from billing.address_rules import ADDRESS_FIELDS
@@ -69,7 +70,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         model = Payment
         fields = [
             "id", "created_at", "amount_cents", "currency", "card_brand", "card_last4",
-            "kind", "storefront", "orders", "shipping_address",
+            "kind", "storefront", "orders", "shipping_address", "refunded_cents",
         ]
         read_only_fields = fields
 
@@ -135,11 +136,33 @@ class SubscriptionSerializer(serializers.ModelSerializer):
 
 
 class SellerPaymentSerializer(PaymentSerializer):
+    """Disputes are here and not on the buyer's version: they are for the seller to answer."""
+
     customer = _CustomerRefSerializer(read_only=True)
+    stripe_url = serializers.SerializerMethodField()
 
     class Meta(PaymentSerializer.Meta):
-        fields = PaymentSerializer.Meta.fields + ["customer"]
+        fields = PaymentSerializer.Meta.fields + [
+            "customer", "dispute_status", "dispute_due_by", "stripe_url",
+        ]
         read_only_fields = fields
+
+    def get_stripe_url(self, obj):
+        """This payment in the seller's own Stripe Dashboard, where disputes are answered."""
+        if not obj.stripe_payment_intent_id:
+            return None
+        mode = "" if "_live_" in settings.STRIPE_SECRET_KEY else "/test"
+        account = obj.customer.seller.stripe_account_id
+        return (
+            f"https://dashboard.stripe.com/{account}{mode}"
+            f"/payments/{obj.stripe_payment_intent_id}"
+        )
+
+
+class RefundRequestSerializer(serializers.Serializer):
+    amount_cents = serializers.IntegerField(min_value=1)
+    # What the seller's page showed as refunded already; see reversals.refund.
+    refunded_cents = serializers.IntegerField(min_value=0)
 
 
 class SellerSubscriptionSerializer(SubscriptionSerializer):

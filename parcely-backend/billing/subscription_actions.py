@@ -1,4 +1,4 @@
-"""Cancelling and resuming a subscription, for whoever is allowed to.
+"""Cancelling, resuming and changing the card on a subscription, for whoever is allowed to.
 
 The views own who may act; this module owns what happens at Stripe. Stripe's answer is
 written to our rows straight away, so the page is right before the webhook lands. The
@@ -9,8 +9,10 @@ import logging
 
 import stripe
 
+from billing import stripe_checkout
 from billing.connect_api import _client
 from billing.models import ENDED_SUBSCRIPTION_STATUSES, SubscriptionStatus
+from billing.stripe_checkout import BuyerBlocked
 from billing.webhooks.payment_events import mark_subscription_ended, sync_subscription
 
 logger = logging.getLogger(__name__)
@@ -21,10 +23,6 @@ _RUNS_TO_PERIOD_END = [SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING]
 
 class SubscriptionEnded(Exception):
     """Already over at Stripe, which cannot restart it. Our rows now say so too."""
-
-
-class BuyerBlocked(Exception):
-    """The seller removed this buyer, so their subscription must not start billing again."""
 
 
 def _options(subscription):
@@ -80,6 +78,17 @@ def resume(subscription) -> None:
         raise BuyerBlocked()
     _retrieve_running(subscription)
     _set_ending(subscription, False)
+
+
+def change_card(subscription) -> dict:
+    """The Stripe page where the buyer enters a new card, as {"url": ...}.
+
+    Raises SubscriptionEnded, BuyerBlocked or a StripeError.
+    """
+    if subscription.customer.blocked_at is not None:
+        raise BuyerBlocked()
+    _retrieve_running(subscription)
+    return {"url": stripe_checkout.card_session(subscription).url}
 
 
 def end_now(subscription_id, account_id) -> bool:

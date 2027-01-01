@@ -6,9 +6,9 @@ out of scope here — where a decision is settled but unwritten, it is marked.
 ```
 BUILT                                         NOT BUILT
 ────────────────────────────────────          ──────────────────────────────
-Connect onboarding (Accounts v2)              Buyer card changes (no
-Platform webhook  (v2 thin events)              Customer Portal)
-Connect webhook   (v1, 9 fulfilment events)   Refunds, disputes
+Connect onboarding (Accounts v2)              Buyer refund requests
+Platform webhook  (v2 thin events)
+Connect webhook   (v1, 15 payment events)     Answering disputes in Parcely
 Catalog sync      (Plan → prod_ + price_)     Real email provider (file backend only)
 Email OTP + scoped buyer tokens               Platform revenue (no application fee)
 Checkout: cart (payment) + subscribe          Tax
@@ -614,10 +614,10 @@ check reads `Customer.user` at request time rather than storing the signer in th
 That way a guest who signs up later (the Clerk webhook links their Customer) must sign in
 to use an old token.
 
-**The checkout token may never manage purchases, and neither token may swap a card.**
-That needs a revocable credential or a fresh OTP. This is the single line that makes the
+**The checkout token may never manage purchases.** This is the single line that makes the
 no-table choice safe. The purchases scope allows reading history, changing where a
-subscription ships, and cancelling or resuming one. The last two were a deliberate trade: a stricter token would
+subscription ships, cancelling or resuming one, and giving it a new card. The card is
+typed on Stripe's page and the old one is never shown. The rest were a deliberate trade: a stricter token would
 only have shortened the exposure on a shared browser from 60 minutes to 10, using the
 same emailed code.
 
@@ -652,7 +652,7 @@ billing/webhooks/
 
 /webhooks/stripe/connect/      v1 SNAPSHOT events, connect secret
     construct_event() — v1 events name the account directly on event.account
-    9 handlers, listed in §5.2
+    15 handlers, listed in §5.2
 ```
 
 The registries are deliberately **not** merged. v2 type strings look like
@@ -690,7 +690,7 @@ Malformed bodies return **200**, not 4xx. A retry replays identical bytes and
 fails identically, so a non-2xx would only buy a multi-day backoff on the whole
 endpoint.
 
-### 5.2 The nine Connect events
+### 5.2 The fifteen Connect events
 
 Configured in the Stripe Dashboard; nothing in code registers them. `enabled_events`
 **replaces** the array on update, so the full list must be passed.
@@ -699,6 +699,8 @@ Configured in the Stripe Dashboard; nothing in code registers them. `enabled_eve
 checkout.session.completed          mode=payment      → Payment + Orders + clear cart
                                     mode=subscription → sync Subscription,
                                                         release reservation, NO Payment
+                                    mode=setup       → new card on the subscription,
+                                                        pay its latest invoice if overdue
 checkout.session.async_payment_succeeded  same payment-mode path, deduped on cs_
 checkout.session.async_payment_failed     leave the cart for a retry, clear its stored session id
 checkout.session.expired                  delete the reservation, null the cart's cs_
@@ -707,10 +709,16 @@ invoice.payment_failed                    refetch + sync (→ past_due/unpaid). 
 customer.subscription.created             sync
 customer.subscription.updated             sync
 customer.subscription.deleted             status=canceled, ended_at. NEVER delete the row
+refund.created / .updated / .failed       copy refunds and dispute onto the Payment
+charge.dispute.created / .updated / .closed   same
 ```
 
 `customer.subscription.deleted` must not delete: `Order.subscription` is PROTECT,
 and the orders are the billing history.
+
+`charge.refunded` stays excluded: `refund.created` covers it. Refunds and disputes are read
+fresh from Stripe on every event (`billing/reversals.py`), and refunds are added up from the
+list rather than taken from the charge, so one that fails later stops counting.
 
 `payment_intent.*` stays excluded. It carries no line items and so cannot build
 `Order` rows — its only job was flipping `Payment.status`, which no longer exists —
@@ -932,14 +940,12 @@ than striking it through — git keeps the history.
 2. **No real email provider** (§4.1), and **no rate limiting** anywhere — `send-otp`
    will email any address as often as it is called, and `verify-email` is guarded
    only by the 3-attempt counter per code.
-3. **A buyer cannot change their card** or see invoices on Stripe, though they can
-   cancel and resume (`billing/subscription_actions.py`). An overdue buyer is told to
-   update a card with nowhere to do it. The natural fit is a Stripe Customer Portal session on the
-   connected account, authorised by a fresh OTP (§4.1), with a portal configuration
-   per connected account.
-4. **Refunds and disputes are unmodelled.** `Payment` has no status column by
-   design, so there is nowhere to record them, and `charge.refunded` /
-   `charge.dispute.created` are not subscribed.
+3. **Nobody is told when money goes wrong.** Failed renewals, disputes and refunds the bank
+   rejects show up on the page and nowhere else, until there is an email provider. A dispute
+   has a response deadline, so sellers depend on Stripe's own emails for now.
+4. **A dispute does not stop a subscription.** Stripe keeps billing it and the seller is
+   told so. Whether to cancel automatically is undecided.
+
 **Correctness, narrower**
 
 5. **A Stripe-side item removal silently ends a subscription locally.**
@@ -998,7 +1004,7 @@ than striking it through — git keeps the history.
 
 **Ops (check in the Stripe Dashboard, not visible from code)**
 
-- The Connect endpoint must be subscribed to exactly the nine events in §5.2.
+- The Connect endpoint must be subscribed to exactly the fifteen events in §5.2.
   `enabled_events` *replaces* on update, so pass the full list.
 - The platform endpoint: the five events in §5, thin payloads, scope Your account.
 - Both URLs must point at the deployed host, not a tunnel.

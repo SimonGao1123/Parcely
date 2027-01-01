@@ -27,6 +27,7 @@ from django.db.models import Case, When
 from django.utils import timezone
 
 from accounts.models import Customer
+from billing import reversals
 from billing.connect_api import _client
 from billing.models import (
     ENDED_SUBSCRIPTION_STATUSES,
@@ -47,6 +48,8 @@ logger = logging.getLogger(__name__)
 # subscription that starts in trial bills 0, so Stripe never asks for money at all.
 # Gating on `status == "complete"` instead would fulfil unpaid delayed-payment sessions.
 PAYABLE_STATUSES = frozenset({"paid", "no_payment_required"})
+
+OVERDUE_STATUSES = [SubscriptionStatus.PAST_DUE, SubscriptionStatus.UNPAID]
 
 
 def _meta(obj, key):
@@ -300,6 +303,20 @@ def _email_receipt(charge, email, account_id):
         logger.warning("Could not send the receipt for %s", charge.id)
 
 
+def _sync_if_reversed(payment, charge):
+    """Pick up a refund or dispute that happened before the payment was recorded.
+
+    Its own event found no Payment and was dropped. Never raises: the payment is saved, and
+    a redelivery stops at the existing row without coming back here.
+    """
+    if not (getattr(charge, "amount_refunded", 0) or getattr(charge, "disputed", False)):
+        return
+    try:
+        reversals.sync_reversals(payment)
+    except stripe.StripeError:
+        logger.error("Could not read refunds and disputes for payment %s", payment.pk)
+
+
 # --------------------------------------------------------------------------- orders
 
 
@@ -337,9 +354,8 @@ def _fulfil_cart_session(session, account_id):
     lines = _client.v1.checkout.sessions.line_items.list(
         session.id, {"limit": 100}, {"stripe_account": account_id}
     )
-    card_brand, card_last4 = _card_of(
-        _charge_for(session.payment_intent, account_id)
-    )
+    charge = _charge_for(session.payment_intent, account_id)
+    card_brand, card_last4 = _card_of(charge)
 
     with transaction.atomic():
         payment, created = Payment.objects.get_or_create(
@@ -389,6 +405,8 @@ def _fulfil_cart_session(session, account_id):
             CartItem.objects.filter(cart=cart).delete()
             Cart.objects.filter(pk=cart.pk).update(stripe_checkout_session_id=None)
 
+    _sync_if_reversed(payment, charge)
+
 
 def _fulfil_subscription_session(session, account_id):
     """A subscription-mode session writes no Payment - invoice.paid does that.
@@ -431,13 +449,59 @@ def _fulfil_subscription_session(session, account_id):
         )
 
 
+def _save_card(session, account_id):
+    """A setup-mode session: the buyer gave a new card for a subscription.
+
+    Changing the card does not make Stripe try an overdue payment again, so that is done
+    here. If it goes through, invoice.paid and customer.subscription.updated record it.
+    """
+    subscription_id = _meta(session, "subscription_id")
+    customer = _customer_for(_meta(session, "customer_id"), account_id, session.customer)
+    if customer is None or not Subscription.objects.filter(
+        customer=customer, stripe_subscription_id=subscription_id
+    ).exists():
+        logger.warning("Unresolvable subscription on setup session %s", session.id)
+        return
+    if customer.blocked_at is not None:
+        return
+
+    options = {"stripe_account": account_id}
+    stripe_sub = _client.v1.subscriptions.retrieve(
+        subscription_id, {"expand": ["latest_invoice"]}, options
+    )
+    if stripe_sub.status in ENDED_SUBSCRIPTION_STATUSES:
+        return
+    card = _client.v1.setup_intents.retrieve(session.setup_intent, {}, options).payment_method
+    _client.v1.subscriptions.update(
+        subscription_id, {"default_payment_method": card}, options
+    )
+
+    if stripe_sub.status not in OVERDUE_STATUSES:
+        return
+    invoice = stripe_sub.latest_invoice
+    if invoice is not None and invoice.status == "draft":
+        # Where Stripe leaves them once a subscription is unpaid. Only a final one can be paid.
+        invoice = _client.v1.invoices.finalize_invoice(
+            invoice.id, {"auto_advance": False}, options
+        )
+    if invoice is None or invoice.status != "open":
+        return
+    try:
+        _client.v1.invoices.pay(invoice.id, {"payment_method": card}, options)
+    except stripe.CardError:
+        # Not a fault to retry. It stays overdue, and the buyer can try another card.
+        logger.info("New card declined for %s", subscription_id)
+
+
 def handle_checkout_session_completed(event_obj, event) -> None:
     session = event_obj
     if session.payment_status not in PAYABLE_STATUSES:
         # `complete` only means the buyer finished the form. A delayed payment method
         # lands here still unpaid and is fulfilled later by async_payment_succeeded.
         return
-    if session.mode == "subscription":
+    if session.mode == "setup":
+        _save_card(session, event.stripe_account_id)
+    elif session.mode == "subscription":
         _fulfil_subscription_session(session, event.stripe_account_id)
     else:
         _fulfil_cart_session(session, event.stripe_account_id)
@@ -613,6 +677,7 @@ def handle_invoice_paid(event_obj, event) -> None:
     # event does not email the buyer twice. No charge on a $0 trial invoice, so no receipt.
     if charge is not None:
         _email_receipt(charge, customer.email, account_id)
+        _sync_if_reversed(payment, charge)
 
 
 def _line_subscription_item(line):
@@ -676,11 +741,32 @@ def handle_subscription_deleted(event_obj, event) -> None:
     mark_subscription_ended(event_obj)
 
 
+# --------------------------------------------------------------------------- money going back
+
+
+def handle_reversal(event_obj, event) -> None:
+    """Any refund or dispute event. Both name the pi_, and the state is read fresh."""
+    payment = (
+        Payment.objects.select_related("customer__seller")
+        .filter(
+            stripe_payment_intent_id=getattr(event_obj, "payment_intent", None),
+            stripe_payment_intent_id__isnull=False,
+            customer__seller__stripe_account_id=event.stripe_account_id,
+        )
+        .first()
+    )
+    if payment is None:
+        # Usually a sale the seller made outside Parcely. If it is ours and not recorded
+        # yet, _sync_if_reversed catches it.
+        return
+    reversals.sync_reversals(payment)
+
+
 def _on_object(handler):
     """Adapt to the dispatch signature.
 
     views.py passes the whole v1 Event, but every handler here wants the object it
-    describes. Unwrapping once keeps `.data.object` out of nine function bodies.
+    describes. Unwrapping once keeps `.data.object` out of every function body.
     """
 
     def dispatch(notification, event):
@@ -706,6 +792,13 @@ _HANDLERS = {
     "customer.subscription.created": _on_object(_handle_subscription_event),
     "customer.subscription.updated": _on_object(_handle_subscription_event),
     "customer.subscription.deleted": _on_object(handle_subscription_deleted),
+    "refund.created": _on_object(handle_reversal),
+    "refund.updated": _on_object(handle_reversal),
+    # The bank can reject a refund days later, and the payment then counts as paid again.
+    "refund.failed": _on_object(handle_reversal),
+    "charge.dispute.created": _on_object(handle_reversal),
+    "charge.dispute.updated": _on_object(handle_reversal),
+    "charge.dispute.closed": _on_object(handle_reversal),
 }
 
 

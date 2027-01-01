@@ -9,14 +9,17 @@ import SubscriptionCard from "@/components/purchases/subscriptionCard";
 import { cancelSubscription } from "@/lib/api/dashboard/customerActions";
 import { getStoreCustomers, getStoreOrders, getStoreSubscriptions } from "@/lib/api/dashboard/getDashboard";
 import type { Paginated } from "@/types/api";
+import type { SellerReceipt } from "@/types/dashboard";
 import type { Storefront } from "@/types/storefront";
 import CustomerTable from "./customerTable";
+import DisputeNote from "./disputeNote";
+import RefundAction from "./refundAction";
 
 export type OrdersView = "orders" | "subscriptions" | "customers";
 export type SubscriptionFilter = "live" | "ended" | undefined;
 
 // The seller's side of Purchases: what this storefront sold, who bought it, and
-// what a seller can do about it - cancel one subscription, or remove a buyer.
+// what a seller can do about it - refund a payment, cancel one subscription, or remove a buyer.
 export default async function StoreOrdersView({
     storefront,
     view,
@@ -85,7 +88,15 @@ export default async function StoreOrdersView({
                                 <ReceiptCard
                                     key={receipt.id}
                                     receipt={receipt}
-                                    aside={<Buyer email={receipt.customer.email} />}
+                                    aside={
+                                        <>
+                                            <DisputeNote receipt={receipt} />
+                                            <Buyer email={receipt.customer.email} />
+                                            {isRefundable(receipt) && (
+                                                <RefundAction storefrontSlug={slug} receipt={receipt} />
+                                            )}
+                                        </>
+                                    }
                                 />
                             ))}
                         </ul>
@@ -138,6 +149,15 @@ export default async function StoreOrdersView({
                 />
             )}
         </div>
+    );
+}
+
+// Mirrors UNREFUNDABLE_DISPUTES in billing/reversals.py. A $0 trial has nothing to refund.
+// A fully refunded one still counts, so a message about the last refund isn't lost with it.
+function isRefundable(receipt: SellerReceipt): boolean {
+    return (
+        receipt.amount_cents > 0 &&
+        !["needs_response", "under_review", "lost"].includes(receipt.dispute_status ?? "")
     );
 }
 
