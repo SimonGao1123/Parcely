@@ -5,7 +5,7 @@ GRID_COLUMNS = 12
 # unreachable at its public URL. Mirrored by RESERVED_SLUGS in the frontend's
 # editor/pageManager.tsx - adding a route folder there means adding it to both.
 RESERVED_PAGE_SLUGS = frozenset({
-    "settings", "products", "orders",            # (editor)
+    "settings", "products", "orders", "emails",  # (editor)
     "cart", "checkout", "purchases", "subscribe",  # (public)
 })
 

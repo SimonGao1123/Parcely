@@ -45,9 +45,12 @@ docs/api/           API reference: one file per Django app, kept current with th
   subscription and resume it before it ends.
 - **Seller dashboard:** orders, subscriptions and customers per storefront. Refund
   an order, see disputes, cancel one subscription, remove a buyer (block plus cancel) or unblock them.
+- **Emails:** sellers write branded emails and reuse them: on the first purchase of a plan,
+  or as a mass email now or at a set time. Sellers and buyers can also message each other
+  through the site. Everything is logged, and a worker does the sending.
 
 The open gaps are listed in `STRIPE.md` §8. The largest: no real
-email provider, no rate limiting, and automated tests cover only billing.
+email provider, and automated tests cover only billing, messaging and rate limiting.
 
 ## Running locally
 
@@ -66,9 +69,25 @@ Use `uv run` for every Django command; the system `python3` doesn't have Django.
 `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SECRET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 `AWS_S3_BUCKET`, `AWS_S3_REGION`, `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`,
 `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_WEBHOOK_SECRET`, `FRONTEND_URL`, and optionally
-`DEFAULT_FROM_EMAIL`. Only Stripe test keys (`sk_test_…`) belong there.
+`DEFAULT_FROM_EMAIL` and `BACKEND_PUBLIC_URL` (default `http://localhost:8000`; in
+production it must be public, because logos and unsubscribe buttons in emails point at it).
+`INTERNAL_API_SECRET` turns on rate limiting per IP
+address. Set the same random value in `parcely-frontend/.env`, which uses it to pass on the
+visitor's address. `TRUSTED_PROXY_COUNT` is how many proxies sit in front: default 0 for the
+backend, 1 for the frontend. Only Stripe test keys (`sk_test_…`) belong there.
 
-Email isn't sent locally. OTP codes are written as files to `parcely-backend/tmp/emails/`.
+Email isn't sent locally. OTP codes and every other email are written as files to
+`parcely-backend/tmp/emails/`.
+
+Everything except OTP codes and test sends waits for the worker, so keep it running in a
+second terminal:
+
+```bash
+uv run python manage.py send_emails --loop
+```
+
+In production, run it that way under a process manager, or without `--loop` from cron every
+minute. Running more than one at once is safe.
 
 **Frontend:**
 

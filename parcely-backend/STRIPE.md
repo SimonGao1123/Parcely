@@ -12,7 +12,7 @@ Connect webhook   (v1, 15 payment events)     Answering disputes in Parcely
 Catalog sync      (Plan → prod_ + price_)     Real email provider (file backend only)
 Email OTP + scoped buyer tokens               Platform revenue (no application fee)
 Checkout: cart (payment) + subscribe          Tax
-Capacity reservation (SubscriptionCheckout)   Rate limiting (OTP or anything else)
+Capacity reservation (SubscriptionCheckout)   Shared store for rate limit counts
 Success page (session status, polls)          Automated tests outside billing
 Buyer purchases (all stores + per store)      Retry sweeper for failed events
 Seller dashboard (orders, subs, customers,
@@ -937,9 +937,9 @@ than striking it through — git keeps the history.
    fix it. Fix: an `AppUser.stripe_account_closed` boolean set from the real
    `Account.closed` signal, gate the 409 on that, and let `card_payments_status`
    stay a faithful mirror.
-2. **No real email provider** (§4.1), and **no rate limiting** anywhere — `send-otp`
-   will email any address as often as it is called, and `verify-email` is guarded
-   only by the 3-attempt counter per code.
+2. **No real email provider** (§4.1). Rate limiting is per IP address only
+   (`common/rate_limit.py`), so many addresses together can still have `send-otp` email one
+   person repeatedly. Its counts are held in memory, separately by each web process.
 3. **Nobody is told when money goes wrong.** Failed renewals, disputes and refunds the bank
    rejects show up on the page and nowhere else, until there is an email provider. A dispute
    has a response deadline, so sellers depend on Stripe's own emails for now.

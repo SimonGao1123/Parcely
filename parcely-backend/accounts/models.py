@@ -83,6 +83,10 @@ class Customer(TimestampedModel):
     # the seller owns.
     blocked_at = models.DateTimeField(null=True, blank=True)
 
+    # Set when the buyer unsubscribes. Stops mass emails from every storefront the seller
+    # owns; purchase emails and direct messages still arrive.
+    marketing_opt_out_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["seller", "email"], name="uniq_customer_seller_email"),

@@ -17,6 +17,7 @@ from store.views import (
     UpdateStoreFrontAPIView,
 )
 from billing import checkout_urls, purchases_urls
+from messaging import urls as messaging_urls
 from products import urls as products_urls
 from cart import urls as cart_urls
 urlpatterns = [
@@ -50,4 +51,7 @@ urlpatterns = [
     # checkout related urls
     path('<str:storefront_slug>/checkout/', include(checkout_urls)),
     path('<str:storefront_slug>/', include(purchases_urls)),
+
+    # emails and messages between the seller and their buyers
+    path('<str:storefront_slug>/', include(messaging_urls)),
 ]

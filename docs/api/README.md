@@ -13,6 +13,7 @@ they are in [accounts.md](accounts.md).
 | [products.md](products.md) | `products` | products and plans (the catalog, synced to Stripe) |
 | [cart.md](cart.md) | `cart` | the one-time-purchase cart |
 | [billing.md](billing.md) | `billing` | Stripe onboarding, checkout, purchases, seller dashboard, Stripe webhooks |
+| [messaging.md](messaging.md) | `messaging` | saved emails, purchase and mass emails, seller–buyer messages, unsubscribe |
 | [s3.md](s3.md) | `s3` | presigned media uploads |
 
 For the reasoning behind the Stripe design, see [`parcely-backend/STRIPE.md`](../../parcely-backend/STRIPE.md).
@@ -37,6 +38,20 @@ uses the client hook `useApi` (`lib/api.ts`), which attaches the same header.
 
 So the browser never calls Django directly, and the buyer tokens below never reach
 JavaScript. Next keeps them in httpOnly cookies and copies them into headers.
+
+### Rate limits
+
+Counted per visitor IP address in `common/rate_limit.py`:
+
+| Requests | Limit |
+|---|---|
+| everything | 300 a minute |
+| `POST …/checkout/send-otp/` | 10 per 10 minutes |
+| `POST …/checkout/verify-email/` | 20 per 10 minutes |
+
+Over the limit is a `429 {"detail": "…"}` with `Retry-After` in seconds. `/webhooks/` and
+`/messaging/` are exempt. The Next server sends the visitor's address as `X-Client-IP` with
+`X-Internal-Secret`; without the right secret the connecting address counts instead.
 
 ### Authentication
 

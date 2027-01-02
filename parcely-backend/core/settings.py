@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -39,6 +40,28 @@ STRIPE_CONNECT_WEBHOOK_SECRET = os.environ['STRIPE_CONNECT_WEBHOOK_SECRET']
 
 # Base for Stripe AccountLink refresh_url / return_url.
 FRONTEND_URL = os.environ['FRONTEND_URL']
+
+# Where this server is reachable from outside, for links inside emails: logo images and
+# one-click unsubscribe.
+BACKEND_PUBLIC_URL = os.environ.get('BACKEND_PUBLIC_URL', 'http://localhost:8000').rstrip('/')
+
+# Shared with the Next server, which sends it beside the visitor's IP address so that
+# common.rate_limit can trust it. Rate limiting is off without it, and in tests, where
+# every request comes from one address.
+INTERNAL_API_SECRET = '' if 'test' in sys.argv else os.environ.get('INTERNAL_API_SECRET', '')
+
+# How many proxies (load balancer, CDN) sit in front of this server.
+TRUSTED_PROXY_COUNT = int(os.environ.get('TRUSTED_PROXY_COUNT', 0))
+
+# Holds the rate limit counts. In memory, so each web process keeps its own and the real
+# limit is multiplied by how many there are. A shared cache such as Redis makes it exact.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        # The default of 300 would start forgetting visitors almost at once.
+        'OPTIONS': {'MAX_ENTRIES': 100_000},
+    },
+}
 
 
 # Quick-start development settings - unsuitable for production
@@ -70,6 +93,7 @@ INSTALLED_APPS = [
     'products',
     'cart',
     'billing',
+    'messaging',
 ]
 
 REST_FRAMEWORK = {
@@ -93,6 +117,8 @@ REST_FRAMEWORK = {
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
+    # After CORS, so the browser can read a refusal. Before the rest, so one costs nothing.
+    'common.rate_limit.RateLimitMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',

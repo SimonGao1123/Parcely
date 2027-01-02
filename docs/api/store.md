@@ -52,12 +52,13 @@ in a [Cart](cart.md#cart).
 | `theme` | `minimalist` (default), `professional`, `artist`, `contemporary`, `timeless` |
 | `currency` | read-only. The owner's [`Me.currency`](accounts.md#me) (`usd`, `eur` or `cad`), shared by every storefront they own. Every product is priced in it. |
 | `shipping_countries` | ISO alpha-2 codes this storefront ships to, stored sorted and uppercase. Empty (the default) means it doesn't ship, and checkout asks for no address. An unknown code is a 400. Removing a country leaves existing subscriptions alone; it only stops new checkouts and address changes. |
+| `mailing_address` | Printed at the foot of mass emails, which can't be sent without it. Returned to the owner only; the key is absent for anyone else. |
 | `style` | all five keys required. Colors are hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`). `font_family` is one of `Inter`, `Roboto`, `Playfair Display`, `Roboto Mono`. `font_scale` and `line_spacing` are 0.5–3.0. |
 | `logo_image`, `banner_image` | a [Blob](s3.md#blob) or `null` |
 | `owner` | [PublicOwner](accounts.md#publicowner) |
 | `homepage` | a [PageSummary](#pagesummary). Created automatically with the storefront, titled "Home". |
 
-Writable fields: `title`, `description`, `theme`, `style`, `is_draft`, `shipping_countries`,
+Writable fields: `title`, `description`, `theme`, `style`, `is_draft`, `shipping_countries`, `mailing_address`,
 `logo_image_id`, `banner_image_id`, `homepage_id`. The `*_id` fields are write-only and
 accept `null`.
 

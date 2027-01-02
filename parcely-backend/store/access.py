@@ -1,4 +1,5 @@
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 
 
 def visible_storefront_q(user, prefix: str = "") -> Q:
@@ -13,3 +14,13 @@ def visible_storefront_q(user, prefix: str = "") -> Q:
     if getattr(user, "is_authenticated", False):
         q |= Q(**{f"{prefix}owner": user})
     return q
+
+
+def owned_storefront(request, kwargs):
+    """The storefront in the URL if the caller owns it, else a 404 like any bad slug."""
+    # Imported late: store.models is not loaded yet when some callers import this module.
+    from store.models import StoreFront
+
+    return get_object_or_404(
+        StoreFront, slug=kwargs["storefront_slug"], owner=request.user
+    )

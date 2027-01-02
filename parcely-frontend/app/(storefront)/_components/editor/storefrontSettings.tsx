@@ -26,6 +26,7 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
     const [theme, setTheme] = useState<Theme>(storefront.theme);
     const [style, setStyle] = useState<StorefrontStyle>(storefront.style);
     const [countries, setCountries] = useState(storefront.shipping_countries);
+    const [mailingAddress, setMailingAddress] = useState(storefront.mailing_address ?? "");
 
     // A staged File and a "remove" flag are separate because on a PATCH the
     // absence of a new file is not the same instruction as detaching the old
@@ -80,6 +81,10 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
         // Sorted, because the backend stores them that way and order means nothing.
         if ([...countries].sort().join() !== storefront.shipping_countries.join()) {
             patch.shipping_countries = countries;
+        }
+
+        if (mailingAddress.trim() !== (storefront.mailing_address ?? "")) {
+            patch.mailing_address = mailingAddress.trim();
         }
 
         try {
@@ -189,6 +194,21 @@ export default function StorefrontSettings({ storefront }: { storefront: Storefr
                 </div>
 
                 <CountrySelector value={countries} onChange={setCountries} />
+
+                <label className="flex flex-col gap-1">
+                    <span className="text-sm font-medium text-stone-700">Mailing address</span>
+                    <input
+                        type="text"
+                        value={mailingAddress}
+                        maxLength={300}
+                        onChange={(e) => setMailingAddress(e.target.value)}
+                        className={inputClass}
+                    />
+                    <span className="text-xs text-stone-500">
+                        Shown at the bottom of your mass emails, which the law requires. A PO box works.
+                        It isn&apos;t shown on your storefront.
+                    </span>
+                </label>
 
                 <ThemeSelector value={theme} onChange={setTheme} />
 

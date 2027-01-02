@@ -18,7 +18,7 @@ import PageForm, { type PageFormValue } from "./pageForm";
 // resolve to that route instead. Mirrors RESERVED_PAGE_SLUGS in
 // parcely-backend/store/constants.py; a new route folder goes in both.
 const RESERVED_SLUGS = new Set([
-    "settings", "products", "orders",
+    "settings", "products", "orders", "emails",
     "cart", "checkout", "purchases", "subscribe",
 ]);
 

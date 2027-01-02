@@ -34,6 +34,7 @@ export type StorefrontSummary = {
     style: StorefrontStyle;
     currency: Currency; // read-only, the owner's; changed through updateMe
     shipping_countries: string[]; // ISO alpha-2; empty means the store doesn't ship
+    mailing_address?: string; // sent to the owner only
     logo_image: MediaBlob | null;
     banner_image: MediaBlob | null;
     owner: PublicOwner;

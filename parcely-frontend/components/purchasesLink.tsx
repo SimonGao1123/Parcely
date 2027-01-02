@@ -22,3 +22,13 @@ export function PurchasesLink({
         </Link>
     );
 }
+
+// Goes to the same place a buyer reads the replies. Hidden on a draft for the same reason.
+export function ContactLink({ slug, hidden, className }: { slug: string; hidden: boolean; className?: string }) {
+    if (hidden) return null;
+    return (
+        <Link href={`/${slug}/purchases/messages`} className={className}>
+            Contact
+        </Link>
+    );
+}

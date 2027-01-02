@@ -3,19 +3,26 @@ import { SignInButton } from "@clerk/nextjs";
 import AddressBook from "@/app/(storefront)/_components/addresses/addressBook";
 import SubscriptionAddress from "@/app/(storefront)/_components/addresses/subscriptionAddress";
 import EmailVerification from "@/app/(storefront)/_components/checkout/emailVerification";
+import { INPUT_CLASS, PRIMARY_CLASS, PRIMARY_STYLE } from "@/app/(storefront)/_components/checkout/themedStyles";
 import Button from "@/components/button";
 import LinkTabs from "@/components/linkTabs";
 import { cancelEndsOn, isLive } from "@/components/purchases/format";
+import MessageComposer from "@/components/messaging/messageComposer";
+import MessageThread from "@/components/messaging/messageThread";
 import PurchaseList from "@/components/purchases/purchaseList";
 import CardUpdatedNote from "@/components/purchases/cardUpdatedNote";
 import SubscriptionActions from "@/components/purchases/subscriptionActions";
 import UnsupportedAddress from "@/components/purchases/unsupportedAddress";
 import { getAddresses } from "@/lib/api/addresses/getAddresses";
+import { getBuyerThread } from "@/lib/api/messaging/getMessaging";
+import { messageSeller } from "@/lib/api/messaging/messageActions";
 import { getMe } from "@/lib/api/auth/getMe";
 import { getStorePurchases, type PurchaseKind } from "@/lib/api/purchases/getPurchases";
 import { cancelMySubscription, resumeMySubscription, updateMyCard } from "@/lib/api/purchases/subscriptionActions";
 import { getStorefrontDetails } from "@/lib/api/storefront/getStorefrontDetails";
 import type { AddressBookData } from "@/types/address";
+import type { BuyerThread } from "@/types/messaging";
+import type { Storefront } from "@/types/storefront";
 import SignOutPurchasesButton from "./signOutPurchasesButton";
 
 // What a buyer has bought from this one store, and where it ships. Signed in, their account answers;
@@ -28,15 +35,16 @@ export default async function StorePurchasesView({
     cardUpdated = false,
 }: {
     storefrontSlug: string;
-    kind: PurchaseKind | "addresses";
+    kind: PurchaseKind | "addresses" | "messages";
     page: number;
     // Back from giving a new card on Stripe's page.
     cardUpdated?: boolean;
 }) {
-    const [storefront, me, data] = await Promise.all([
+    const [storefront, me, data, thread] = await Promise.all([
         getStorefrontDetails(storefrontSlug),
         getMe(),
-        kind === "addresses" ? null : getStorePurchases(storefrontSlug, kind, page),
+        kind === "addresses" || kind === "messages" ? null : getStorePurchases(storefrontSlug, kind, page),
+        kind === "messages" ? getBuyerThread(storefrontSlug) : null,
     ]);
 
     // Nothing can have been bought from a draft.
@@ -59,7 +67,12 @@ export default async function StorePurchasesView({
 
     // Signed in is always enough. An account that has never checked out here simply has no
     // addresses yet, and a code would not change that.
-    const verified = kind === "addresses" ? me !== null || book !== null : data !== null;
+    const verified =
+        kind === "addresses"
+            ? me !== null || book !== null
+            : kind === "messages"
+              ? thread !== null
+              : data !== null;
 
     const base = `/${storefrontSlug}/purchases`;
 
@@ -72,8 +85,10 @@ export default async function StorePurchasesView({
                     <div className="flex flex-col gap-0.5">
                         <h2 className="font-medium">Confirm your email</h2>
                         <p className="text-sm opacity-70">
-                            Enter the email you used at checkout and we&apos;ll send a code to show
-                            your subscriptions and orders from {storefront.title}.
+                            {kind === "messages" ? "Enter your email" : "Enter the email you used at checkout"} and we&apos;ll send a code to show{" "}
+                            {kind === "messages"
+                                ? `your messages with ${storefront.title}, or start one.`
+                                : `your subscriptions and orders from ${storefront.title}.`}
                         </p>
                     </div>
                     <EmailVerification storefrontSlug={storefrontSlug} purpose="purchases" />
@@ -97,6 +112,7 @@ export default async function StorePurchasesView({
                                 ...(ships
                                     ? [{ href: `${base}/addresses`, label: "Addresses", active: kind === "addresses" }]
                                     : []),
+                                { href: `${base}/messages`, label: "Messages", active: kind === "messages" },
                             ]}
                         />
                         {me ? (
@@ -114,7 +130,8 @@ export default async function StorePurchasesView({
                                 Your addresses are saved here once you check out.
                             </p>
                         ))}
-                    {kind !== "addresses" && data && (
+                    {thread && <Messages storefront={storefront} thread={thread} />}
+                    {kind !== "addresses" && kind !== "messages" && data && (
                         <PurchaseList
                             kind={kind}
                             data={data}
@@ -149,5 +166,29 @@ export default async function StorePurchasesView({
                 </>
             )}
         </main>
+    );
+}
+
+function Messages({ storefront, thread }: { storefront: Storefront; thread: BuyerThread | { error: string } }) {
+    if ("error" in thread) return <p className="text-sm whitespace-pre-line text-red-600">{thread.error}</p>;
+    return (
+        <>
+            {thread.messages.length === 0 && !thread.blocked && (
+                <p className="text-sm opacity-70">
+                    Ask {storefront.title} a question. Replies appear here, and we&apos;ll email you when one arrives.
+                </p>
+            )}
+            <MessageThread messages={thread.messages} viewer="buyer" otherName={storefront.title} />
+            {thread.blocked ? (
+                <p className="text-sm opacity-70">You can&apos;t message this store.</p>
+            ) : (
+                <MessageComposer
+                    replyTo={thread.messages.at(-1)?.subject ?? null}
+                    send={messageSeller.bind(null, storefront.slug)}
+                    inputClass={INPUT_CLASS}
+                    button={{ className: PRIMARY_CLASS, style: PRIMARY_STYLE }}
+                />
+            )}
+        </>
     );
 }

@@ -74,6 +74,10 @@ class StoreFront(TimestampedModel):
     # because one seller's stores can ship to different places.
     shipping_countries = ArrayField(models.CharField(max_length=2), default=list, blank=True)
 
+    # Printed at the foot of every mass email, which anti-spam law requires. Shown to the
+    # owner alone by the API, since it may be a home address.
+    mailing_address = models.CharField(max_length=300, blank=True, default="")
+
     @property
     def ships(self) -> bool:
         return bool(self.shipping_countries)

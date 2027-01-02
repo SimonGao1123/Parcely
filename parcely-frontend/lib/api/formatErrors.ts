@@ -7,9 +7,9 @@ export function formatErrors(body: unknown, fallback: string): string {
     return entries
         .map(([field, messages]) => {
             const text = Array.isArray(messages) ? messages.join(" ") : String(messages);
-            // __all__ is where Django puts a model's non-field ValidationErrors,
-            // so prefixing it would surface the literal "__all__: ..." to users.
-            return field === "detail" || field === "__all__" ? text : `${field}: ${text}`;
+            // The last two are where errors about no one field arrive, so a prefix would
+            // surface the literal "non_field_errors: ..." to users.
+            return ["detail", "__all__", "non_field_errors"].includes(field) ? text : `${field}: ${text}`;
         })
         .join("\n");
 }

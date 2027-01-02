@@ -8,9 +8,11 @@ import { createProduct } from "@/lib/api/product/createProduct";
 import { deleteProduct } from "@/lib/api/product/deleteProduct";
 import { createPlan, deletePlan, updatePlan, type PlanInput } from "@/lib/api/product/planActions";
 import { updateProduct } from "@/lib/api/product/updateProduct";
+import type { Campaign, SavedEmail } from "@/types/messaging";
 import type { PageSummary } from "@/types/page";
 import type { Plan, Product } from "@/types/product";
 import type { Storefront } from "@/types/storefront";
+import PlanEmail from "../emails/planEmail";
 import Modal from "../modal";
 import type { PageFormValue } from "../pageForm";
 import SettingsTabs from "../settingsTabs";
@@ -25,12 +27,16 @@ export default function ProductManager({
     storefront,
     products,
     pages,
+    savedEmails,
+    purchaseEmails,
 }: {
     storefront: Storefront;
     products: Product[];
     // the product pages, one per product — they are left out of
     // storefront.pages, which is what the navbar and settings list read
     pages: PageSummary[];
+    savedEmails: SavedEmail[];
+    purchaseEmails: Campaign[]; // at most one per plan
 }) {
     const [productModal, setProductModal] = useState<ProductModal | null>(null);
     const [planModal, setPlanModal] = useState<PlanModal | null>(null);
@@ -159,6 +165,14 @@ export default function ProductManager({
                                 setPlanModal({ productId: product.id, planId: plan.id })
                             }
                             onDeletePlan={(plan) => handlePlanDelete(product, plan)}
+                            planEmail={(plan) => (
+                                <PlanEmail
+                                    storefrontSlug={storefront.slug}
+                                    planId={plan.id}
+                                    campaign={purchaseEmails.find((entry) => entry.plan === plan.id)}
+                                    emails={savedEmails}
+                                />
+                            )}
                         />
                         );
                     })}

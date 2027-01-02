@@ -34,6 +34,7 @@ export default function ProductRow({
     onAddPlan,
     onEditPlan,
     onDeletePlan,
+    planEmail,
 }: {
     product: Product;
     // every product gets one when it is created; absent only for a product
@@ -52,6 +53,7 @@ export default function ProductRow({
     onAddPlan: () => void;
     onEditPlan: (plan: Plan) => void;
     onDeletePlan: (plan: Plan) => void;
+    planEmail: (plan: Plan) => React.ReactNode;
 }) {
     return (
         <li className="flex flex-col gap-3 px-4 py-3">
@@ -135,7 +137,8 @@ export default function ProductRow({
                     </span>
                 ) : (
                     product.plans.map((plan) => (
-                        <div key={plan.id} className="flex items-center gap-3">
+                        <div key={plan.id} className="flex flex-col gap-1">
+                        <div className="flex items-center gap-3">
                             <span className="flex-1 text-sm text-stone-800">
                                 {planLabel(plan, currency)}
                             </span>
@@ -162,6 +165,8 @@ export default function ProductRow({
                             >
                                 Delete
                             </Button>
+                        </div>
+                        {planEmail(plan)}
                         </div>
                     ))
                 )}

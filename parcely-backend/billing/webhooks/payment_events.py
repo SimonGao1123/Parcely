@@ -40,6 +40,7 @@ from billing.models import (
     SubscriptionStatus,
 )
 from cart.models import Cart, CartItem
+from messaging.services import queue_purchase_emails
 from products.models import Plan
 
 logger = logging.getLogger(__name__)
@@ -405,6 +406,8 @@ def _fulfil_cart_session(session, account_id):
             CartItem.objects.filter(cart=cart).delete()
             Cart.objects.filter(pk=cart.pk).update(stripe_checkout_session_id=None)
 
+        queue_purchase_emails(payment)
+
     _sync_if_reversed(payment, charge)
 
 
@@ -672,6 +675,11 @@ def handle_invoice_paid(event_obj, event) -> None:
                     price_id,
                 ),
             )
+
+        # The invoice that starts a subscription, free trials included. Renewals are not a
+        # new purchase.
+        if getattr(invoice, "billing_reason", None) == "subscription_create":
+            queue_purchase_emails(payment)
 
     # After the commit, and only for the delivery that created the Payment, so a resent
     # event does not email the buyer twice. No charge on a $0 trial invoice, so no receipt.

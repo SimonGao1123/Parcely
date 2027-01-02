@@ -1,3 +1,4 @@
+import Link from "next/link";
 import StatusBadge from "@/components/purchases/statusBadge";
 import { formatDate } from "@/components/purchases/format";
 import { formatPrice } from "@/lib/price";
@@ -41,6 +42,12 @@ export default function CustomerTable({
                             Customer since {formatDate(customer.created_at)}
                             {customer.blocked_at && ` · blocked ${formatDate(customer.blocked_at)}`}
                         </span>
+                        <Link
+                            href={`/${storefrontSlug}/emails/inbox/${customer.id}`}
+                            className="self-start text-sm text-stone-500 underline hover:text-stone-800"
+                        >
+                            Message
+                        </Link>
                     </div>
                     <CustomerActions storefrontSlug={storefrontSlug} customer={customer} />
                 </li>

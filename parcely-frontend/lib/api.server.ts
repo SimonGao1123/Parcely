@@ -1,4 +1,5 @@
 import {auth} from "@clerk/nextjs/server";
+import { clientIpHeaders } from "./clientIp";
 
 export async function apiFetch(path: string, init: RequestInit = {}) {
     const {getToken} = await auth();
@@ -10,6 +11,7 @@ export async function apiFetch(path: string, init: RequestInit = {}) {
             'Content-Type': 'application/json',
             ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
             ...init.headers,
+            ...(await clientIpHeaders()),
         }
     })
 }

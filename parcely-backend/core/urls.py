@@ -25,6 +25,7 @@ urlpatterns = [
     path('accounts/', include(accounts_urls)),
     path('s3/', include('s3.urls')),
     path('billing/', include('billing.urls')),
+    path('messaging/', include('messaging.public_urls')),
     path('webhooks/clerk/', accounts_views.clerk_webhook, name='clerk_webhook'),
     path('webhooks/stripe/platform/', stripe_platform_webhook, name='stripe_platform_webhook'),
     # Separate route because the signing secret differs and a route verifies against

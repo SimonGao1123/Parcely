@@ -183,7 +183,7 @@ Locally, email goes to files under `parcely-backend/tmp/emails/` (the file-based
 | 404 | `{"detail": "No StoreFront matches the given query."}` | unknown slug, or the storefront is a draft |
 | 500 | | sending the email failed (not caught) |
 
-There's no rate limit on this endpoint.
+Limited to 10 requests per IP address every 10 minutes; see [README.md](README.md#rate-limits).
 
 **Example**
 

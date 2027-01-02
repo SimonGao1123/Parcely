@@ -20,7 +20,18 @@ class PageSummarySerializer(serializers.ModelSerializer):
         fields = ['id', 'title', 'slug', 'logo_image', 'logo_image_id', 'storefront', 'product']
         read_only_fields = ['id', 'slug', 'storefront', 'product'] # storefront must be read only, cannot update a page to a diff storefront
 
-class StoreFrontSummarySerializer(serializers.ModelSerializer):
+class _OwnerOnlyFields(serializers.ModelSerializer):
+    """Drops what only the seller may see. These serializers also feed public pages."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if getattr(getattr(request, "user", None), "pk", None) != instance.owner_id:
+            data.pop("mailing_address", None)
+        return data
+
+
+class StoreFrontSummarySerializer(_OwnerOnlyFields):
     # just doesn't include all pages, only includes homepage summary
     logo_image = BlobSerializer(read_only=True)
     banner_image = BlobSerializer(read_only=True)
@@ -48,7 +59,7 @@ class StoreFrontSummarySerializer(serializers.ModelSerializer):
         model = StoreFront
         fields = [
             "id", "title", "description", "slug", "theme", "style", "currency",
-            "shipping_countries",
+            "shipping_countries", "mailing_address",
             "logo_image", "banner_image", "owner",
             "logo_image_id", "banner_image_id",
             "created_at", "updated_at", "is_draft", 
@@ -57,7 +68,7 @@ class StoreFrontSummarySerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'slug', 'created_at', 'updated_at']
 
 # use when actually opening a SPECIFIC storefront, so pages can be populated in the navbar
-class StoreFrontSerializer(serializers.ModelSerializer):
+class StoreFrontSerializer(_OwnerOnlyFields):
     logo_image = BlobSerializer(read_only=True)
     banner_image = BlobSerializer(read_only=True)
     owner = PublicOwnerSerializer(read_only=True)
@@ -86,7 +97,7 @@ class StoreFrontSerializer(serializers.ModelSerializer):
         model = StoreFront
         fields = [
             "id", "title", "description", "slug", "theme", "style", "currency",
-            "shipping_countries",
+            "shipping_countries", "mailing_address",
             "logo_image", "banner_image", "owner",
             "logo_image_id", "banner_image_id",
             "created_at", "updated_at", "is_draft",

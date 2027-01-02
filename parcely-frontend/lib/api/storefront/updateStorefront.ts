@@ -16,6 +16,7 @@ export type UpdateStorefrontInput = {
     theme?: Theme;
     style?: StorefrontStyle;
     shipping_countries?: string[];
+    mailing_address?: string;
     logo_image_id?: number | null;
     banner_image_id?: number | null;
     is_draft?: boolean;
